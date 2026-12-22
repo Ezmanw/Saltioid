@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Saltioid" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Saltioid.Desktop" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+    </style>
+</resources>

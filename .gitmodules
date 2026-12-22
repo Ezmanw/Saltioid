@@ -1,0 +1,4 @@
+[submodule "engine"]
+	path = engine
+	url = https://github.com/Ezmanw/Chlorioid
+	branch = claude/ecstatic-dirac-gh5tn6

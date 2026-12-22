@@ -15,6 +15,7 @@ if [ -z "$distro" ]; then
 		k=${line%%=*} v=$(printf %s "${line#*=}" | base64 -d)
 		case $k in
 		distro|desktop|user|password|hostname|timezone|proxy) export "$k=$v" ;;
+		*) echo "Ignored: $(printf %.12s "$k" | od -An -c | head -n 1)" ;;
 		esac
 	done
 fi

@@ -1,0 +1,49 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "dev.saltioid"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "dev.saltioid"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1-poc"
+        ndk { abiFilters += "arm64-v8a" }
+    }
+    buildTypes {
+        // Signed with the debug key: a proof of concept to install by hand
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true }
+    packaging.jniLibs {
+        useLegacyPackaging = true // the kernel is run from the library folder
+        keepDebugSymbols += "**/*.so" // and must not be touched by strip
+    }
+    testOptions.unitTests.isIncludeAndroidResources = true
+}
+
+kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2025.10.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+}

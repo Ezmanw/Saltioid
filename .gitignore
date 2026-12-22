@@ -1,1 +1,9 @@
 guest/out/
+test/out/
+native/out/
+app/src/main/jniLibs/
+app/src/main/assets/initramfs.img
+*.apk
+.gradle/
+build/
+local.properties

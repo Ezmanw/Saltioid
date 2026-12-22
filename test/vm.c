@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Init of the arm64 test VM. Plays the part of the phone: the engine's devices
+ * (display without 3D, touch, keyboard, mouse, vsock, network) in this process,
+ * and the kernel as an unprivileged child under Android's app seccomp policy.
+ * /dev/vda is the system's disk, frames go to /dev/vdb as a PPM.
+ * Kernel command line after "--": arguments for the guest's kernel.
+ * Standard input, one command a line:
+ *   ctl <words>        a request to the agent, "\" for a line break
+ *   shell <user> <password> <command>    in a terminal
+ *   key <code> | tap <x> <y> (0..32767) | mouse <dx> <dy> | size <w> <h>
+ *   frame              write the display to /dev/vdb
+ *   anything after ">" goes to the guest's console
+ */
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <net/if.h>
+#include <net/route.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/reboot.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include "android_allow.h"
+#include "gpu_core.h"
+#include "input_core.h"
+#include "net_core.h"
+#include "vsock_core.h"
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned char *frame;
+static uint32_t fw, fh;
+static unsigned long frames;
+
+static void say(const char *m) { printf("[dev] %s\n", m); fflush(stdout); }
+static void slog(void *c, const char *m) { say(m); }
+
+static void present(void *ctx, const void *px, uint32_t w, uint32_t h, int32_t stride, uint32_t fmt)
+{
+	pthread_mutex_lock(&lock);
+	if (w != fw || h != fh)
+		frame = realloc(frame, (size_t)w * h * 3);
+	fw = w;
+	fh = h;
+	for (uint32_t y = 0; y < h; y++) {
+		const unsigned char *s = (const unsigned char *)px + (ptrdiff_t)y * stride;
+		unsigned char *d = frame + (size_t)y * w * 3;
+		int bgr = fmt == 1 || fmt == 2;
+
+		for (uint32_t x = 0; x < w; x++, s += 4, d += 3) {
+			d[0] = s[bgr ? 2 : 0];
+			d[1] = s[1];
+			d[2] = s[bgr ? 0 : 2];
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	if (++frames == 1 || frames % 100 == 0) {
+		printf("[dev] frame %lu %ux%u\n", frames, w, h);
+		fflush(stdout);
+	}
+}
+
+static void cursor(void *c, const void *p, uint32_t w, uint32_t h, uint32_t hx, uint32_t hy)
+{
+	printf("[dev] pointer %s %ux%u hot %u,%u\n", p ? "image" : "hidden", w, h, hx, hy);
+	fflush(stdout);
+}
+
+static const struct gpu_sink sink = { .present = present, .log = slog, .cursor = cursor };
+static int gpu_fd;
+
+static void *gpu(void *a)
+{
+	gpu_serve(gpu_fd, 720, 1440, &sink);
+	return NULL;
+}
+
+static void save(void)
+{
+	FILE *f = fopen("/dev/vdb", "r+b");
+
+	pthread_mutex_lock(&lock);
+	if (f && frame) {
+		fprintf(f, "P6\n%u %u\n255\n", fw, fh);
+		fwrite(frame, 3, (size_t)fw * fh, f);
+		fflush(f);
+		fsync(fileno(f));
+	}
+	printf("[dev] saved %ux%u after %lu frames\n", fw, fh, frames);
+	pthread_mutex_unlock(&lock);
+	if (f)
+		fclose(f);
+	fflush(stdout);
+}
+
+static void copy_out(int fd, int ms)
+{
+	struct pollfd p = { fd, POLLIN, 0 };
+	char b[4096];
+	ssize_t n;
+
+	while (poll(&p, 1, ms) > 0 && (n = read(fd, b, sizeof(b))) > 0)
+		fwrite(b, 1, n, stdout);
+	printf("\n[dev] end\n");
+	fflush(stdout);
+}
+
+static void ctl(char *t)
+{
+	int fd = vsock_connect(5000);
+
+	if (fd < 0) {
+		say("no channel");
+		return;
+	}
+	for (char *c = t; *c; c++)
+		if (*c == '\\')
+			*c = '\n';
+	if (write(fd, t, strlen(t)) < 0)
+		return;
+	shutdown(fd, SHUT_WR);
+	copy_out(fd, 120000);
+	close(fd);
+}
+
+static void shell(char *t)
+{
+	char user[80], pass[80], cmd[600];
+	unsigned char h[3] = { 0 };
+	int fd, n;
+
+	if (sscanf(t, "%79s %79s %598[^\n]", user, pass, cmd) != 3 || (fd = vsock_connect(5001)) < 0)
+		return;
+	dprintf(fd, "SHELL\n%s\n%s\n100 30\n", user, pass);
+	n = strlen(cmd);
+	cmd[n++] = '\n';
+	h[1] = n >> 8;
+	h[2] = n;
+	sleep(8);
+	if (write(fd, h, 3) < 0 || write(fd, cmd, n) < 0)
+		return;
+	copy_out(fd, 20000);
+	close(fd);
+}
+
+static void net_up(void)
+{
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	struct ifreq r = { .ifr_name = "eth0" };
+	struct sockaddr_in *a = (void *)&r.ifr_addr;
+	struct rtentry rt = { .rt_flags = RTF_UP | RTF_GATEWAY };
+
+	a->sin_family = AF_INET;
+	a->sin_addr.s_addr = inet_addr("10.0.9.15");
+	ioctl(s, SIOCSIFADDR, &r);
+	a->sin_addr.s_addr = inet_addr("255.255.255.0");
+	ioctl(s, SIOCSIFNETMASK, &r);
+	r.ifr_flags = IFF_UP | IFF_RUNNING;
+	ioctl(s, SIOCSIFFLAGS, &r);
+	a = (void *)&rt.rt_gateway;
+	a->sin_family = AF_INET;
+	a->sin_addr.s_addr = inet_addr("10.0.9.2");
+	rt.rt_dst.sa_family = rt.rt_genmask.sa_family = AF_INET;
+	if (ioctl(s, SIOCADDRT, &rt))
+		perror("[dev] route");
+	close(s);
+}
+
+static void android_filter(void)
+{
+	int n = sizeof(android_app_allowed) / sizeof(android_app_allowed[0]), k = 0;
+	static struct sock_filter f[2000];
+	struct sock_fprog prog;
+
+	f[k++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+	for (int i = 0; i < n; i++)
+		f[k++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, android_app_allowed[i], 1, 0),
+		f[k++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JA, 1, 0, 0),
+		f[k++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+	f[k++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+	prog = (struct sock_fprog){ k, f };
+	prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+	if (syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog))
+		perror("[dev] seccomp");
+}
+
+int main(void)
+{
+	static char cmd[4096], l[1200];
+	char *argv[64] = { "/linux", "seccomp=on", "stub_exe=/stub", "uml_dir=/tmp", "con0=fd:0,fd:1",
+		"con=null", "initrd=/initramfs.img", "ubd0=/dev/vda", "virtio_uml.device=/tmp/gpu:16",
+		"virtio_uml.device=/tmp/touch:18", "virtio_uml.device=/tmp/kbd:18",
+		"virtio_uml.device=/tmp/mouse:18", "virtio_uml.device=/tmp/vsock:19",
+		"virtio_uml.device=/tmp/net:1", "net.ifnames=0" }, *a;
+	int n = 0, in[2], fd, st;
+	pthread_t t;
+	pid_t pid;
+
+	mount("proc", "/proc", "proc", 0, 0);
+	mount("sys", "/sys", "sysfs", 0, 0);
+	mount("dev", "/dev", "devtmpfs", 0, 0);
+	mkdir("/tmp", 01777);
+	mount("tmp", "/tmp", "tmpfs", 0, "size=90%");
+	chmod("/tmp", 01777);
+	mkdir("/dev/shm", 01777);
+	mount("shm", "/dev/shm", "tmpfs", 0, "size=90%");
+	chmod("/dev/shm", 01777);
+	chmod("/dev/vda", 0666);
+	net_up();
+	fd = open("/proc/cmdline", O_RDONLY);
+	if (read(fd, cmd, sizeof(cmd) - 1) < 0)
+		return 1;
+	close(fd);
+	if ((a = strstr(cmd, "epoch="))) {	/* the VM has no clock */
+		struct timespec now = { atol(a + 6), 0 };
+
+		clock_settime(CLOCK_REALTIME, &now);
+	}
+	setenv("RIG_DNS", "10.0.9.3", 1);
+	setvbuf(stdin, NULL, _IONBF, 0);	/* or poll() misses lines already read */
+	while (argv[n])
+		n++;
+	a = strstr(cmd, " -- ");
+	for (a = a ? strtok(a + 4, " \n") : NULL; a && n < 63; a = strtok(NULL, " \n"))
+		argv[n++] = a;
+
+	umask(0);
+	gpu_fd = gpu_listen("/tmp/gpu");
+	pthread_create(&t, NULL, gpu, NULL);
+	if (gpu_fd < 0 || input_start(INPUT_TOUCH, "/tmp/touch", say) || input_start(INPUT_KEYBOARD, "/tmp/kbd", say) ||
+	    input_start(INPUT_MOUSE, "/tmp/mouse", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say))
+		say("a device did not start");
+	if (pipe(in))
+		return 1;
+	pid = fork();
+	if (!pid) {
+		char *env[] = { "TMPDIR=/tmp", "HOME=/tmp", NULL };
+
+		dup2(in[0], 0);
+		for (fd = 3; fd < 100; fd++)
+			close(fd);
+		if (setgid(10000) || setuid(10000))
+			_exit(1);
+		android_filter();
+		execve("/linux", argv, env);
+		_exit(127);
+	}
+	for (;;) {
+		struct pollfd p = { 0, POLLIN, 0 };
+		int x, y;
+
+		if (waitpid(pid, &st, WNOHANG) == pid)
+			break;
+		if (poll(&p, 1, 500) <= 0 || !fgets(l, sizeof(l), stdin))
+			continue;
+		if (l[0] == '>') {
+			if (write(in[1], l + 1, strlen(l + 1)) < 0)
+				say("console closed");
+		} else if (!strncmp(l, "ctl ", 4)) {
+			l[strcspn(l, "\r\n")] = 0;
+			ctl(l + 4);
+		} else if (!strncmp(l, "shell ", 6)) {
+			shell(l + 6);
+		} else if (!strncmp(l, "frame", 5)) {
+			save();
+		} else if (sscanf(l, "key %d", &x) == 1) {
+			input_key(x, 1);
+			usleep(50000);
+			input_key(x, 0);
+		} else if (sscanf(l, "tap %d %d", &x, &y) == 2) {
+			input_touch(0, x, y, TOUCH_DOWN);
+			usleep(100000);
+			input_touch(0, x, y, TOUCH_UP);
+		} else if (sscanf(l, "mouse %d %d", &x, &y) == 2) {
+			input_mouse(x, y);
+		} else if (sscanf(l, "size %d %d", &x, &y) == 2) {
+			gpu_set_size(x, y, 0, 0);
+		}
+	}
+	printf("[dev] kernel ended: %s %d\n", WIFEXITED(st) ? "status" : "signal", WIFEXITED(st) ? WEXITSTATUS(st) : WTERMSIG(st));
+	fflush(stdout);
+	sync();
+	reboot(RB_POWER_OFF);
+}
