@@ -74,7 +74,7 @@ class AppTest {
 
     @Test fun installing() {
         ui.setContent { SaltioidTheme { InstallScreen(State.Installing("a", 42, "Setting up phosh")) } }
-        ui.onNodeWithText("Setting up phosh").assertIsDisplayed()
+        ui.onNodeWithText("42% · Setting up phosh").assertIsDisplayed()
         shot("installing")
     }
 

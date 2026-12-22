@@ -127,8 +127,14 @@ fun Root() {
 /** Title, back or another button, and a scrolling column that stays narrow on tablets. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Page(title: String, nav: @Composable () -> Unit = {}, actions: @Composable () -> Unit = {}, body: @Composable ColumnScope.() -> Unit) {
-    Scaffold(topBar = { LargeTopAppBar({ Text(title) }, navigationIcon = nav, actions = { actions() }) }) { pad ->
+private fun Page(title: String, nav: @Composable () -> Unit = {}, pinned: @Composable ColumnScope.() -> Unit = {}, body: @Composable ColumnScope.() -> Unit) {
+    // pinned: stays in view while the rest scrolls
+    Scaffold(topBar = {
+        Column {
+            LargeTopAppBar({ Text(title) }, navigationIcon = nav)
+            Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp), content = pinned)
+        }
+    }) { pad ->
         Column(
             Modifier.padding(pad).imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
@@ -216,9 +222,10 @@ fun AccountScreen(onBack: () -> Unit, onDone: (String, String, Int) -> Unit) {
 @Composable
 fun InstallScreen(s: State.Installing) {
     val logs by Engine.logs.collectAsState()
-    Page("Installing") {
+    Page("Installing", pinned = {
         LinearProgressIndicator({ s.percent / 100f }, Modifier.fillMaxWidth())
-        Text(s.text)
+        Text("${s.percent}% · ${s.text}")
+    }) {
         Text("You can leave the app. Linux goes on installing.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Logs(logs)
     }

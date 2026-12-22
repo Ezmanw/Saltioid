@@ -58,7 +58,12 @@ object Engine {
     private var process: Process? = null
     val running get() = process?.isAlive == true
 
-    fun log(line: String) = logs.update { (it + line).takeLast(400) }
+    // The kernel mentions every finished program's process; that is not news
+    private val noise = Regex("host child \\d+ killed by signal 9")
+
+    fun log(line: String) {
+        if (line.isNotBlank() && !noise.containsMatchIn(line)) logs.update { (it + line).takeLast(400) }
+    }
 
     private fun runDir(c: Context) = File(c.cacheDir, "run").apply { mkdirs() }
 
