@@ -1,0 +1,7 @@
+# The app has checked the password (saltioid-agent); this opens the session.
+auth     required   pam_permit.so
+account  required   pam_unix.so
+session  required   pam_unix.so
+session  optional   pam_loginuid.so
+session  optional   pam_env.so
+session  required   pam_systemd.so

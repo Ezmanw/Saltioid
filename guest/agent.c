@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Saltioid's helper inside the guest. The app reaches it over vsock:
+ *   port 5000  one request per connection, lines of text, answer ends with EOF
+ *              PING | SESSIONS | STATUS | LOGOUT | POWEROFF
+ *              LOGIN\n<user>\n<password>\n<session id>
+ *   port 5001  a terminal: SHELL\n<user>\n<password>\n<cols> <rows>\n, answered by one
+ *              line (OK or ERR ...), then raw output one way and frames the other:
+ *              u8 type (0 data, 1 size: u16 cols, u16 rows), u16 length, big endian
+ * Only the host may connect; programs in the guest are refused.
+ */
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pty.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <linux/vm_sockets.h>
+
+#define UNIT "saltioid-session.service"
+#define UNIT_PATH "/run/systemd/system/" UNIT
+
+static void say(int fd, const char *fmt, ...)
+{
+	char b[1024];
+	va_list ap;
+	int n;
+
+	va_start(ap, fmt);
+	n = vsnprintf(b, sizeof(b), fmt, ap);
+	va_end(ap);
+	if (n >= (int)sizeof(b))
+		n = sizeof(b) - 1;
+	if (write(fd, b, n) < 0)
+		return;
+}
+
+/* Run a program and wait; its first output line goes to out. */
+static int run(char *const argv[], char *out, size_t max)
+{
+	int p[2], st;
+	pid_t pid;
+
+	if (pipe2(p, O_CLOEXEC))
+		return -1;
+	pid = fork();
+	if (!pid) {
+		dup2(p[1], 1);
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	close(p[1]);
+	if (out && max) {
+		size_t n = 0;
+		ssize_t r;
+
+		while (n < max - 1 && (r = read(p[0], out + n, max - 1 - n)) > 0)
+			n += r;
+		out[n] = 0;
+		out[strcspn(out, "\n")] = 0;
+	}
+	close(p[0]);
+	if (pid < 0 || waitpid(pid, &st, 0) < 0)
+		return -1;
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+}
+
+static bool name_ok(const char *s)
+{
+	if (!*s || *s == '-' || strlen(s) > 64)
+		return false;
+	for (; *s; s++)
+		if (!isalnum((unsigned char)*s) && !strchr("._-", *s))
+			return false;
+	return true;
+}
+
+/* PAM's own checker knows every hash the distribution uses. */
+static bool password_ok(const char *user, const char *pass)
+{
+	static const char *const at[] = {
+		"/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd",
+	};
+	int p[2], st = -1;
+	pid_t pid;
+
+	if (!name_ok(user) || pipe2(p, O_CLOEXEC))
+		return false;
+	pid = fork();
+	if (!pid) {
+		int null = open("/dev/null", O_RDWR);
+
+		dup2(p[0], 0);
+		dup2(null, 1);
+		dup2(null, 2);
+		for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++)
+			execl(at[i], "unix_chkpwd", user, "nonull", NULL);
+		_exit(127);
+	}
+	close(p[0]);
+	if (write(p[1], pass, strlen(pass) + 1) < 0) {
+		/* it exits without reading: the status says so */
+	}
+	close(p[1]);
+	if (pid > 0)
+		waitpid(pid, &st, 0);
+	if (pid > 0 && WIFEXITED(st) && !WEXITSTATUS(st))
+		return true;
+	sleep(1);		/* guessing should be slow */
+	return false;
+}
+
+/* ---- desktops ---- */
+
+struct session { char id[80], name[120], exec[400], desktop[120]; };
+
+static bool read_session(const char *dir, const char *file, struct session *s)
+{
+	char path[400], line[600];
+	bool in = false, hidden = false;
+	FILE *f;
+
+	memset(s, 0, sizeof(*s));
+	snprintf(path, sizeof(path), "%s/%s", dir, file);
+	snprintf(s->id, sizeof(s->id), "%.*s", (int)strlen(file) - 8, file);
+	if (!name_ok(s->id) || !(f = fopen(path, "re")))
+		return false;
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (line[0] == '[')
+			in = !strcmp(line, "[Desktop Entry]");
+		else if (!in)
+			continue;
+		else if (!strncmp(line, "Name=", 5))
+			snprintf(s->name, sizeof(s->name), "%s", line + 5);
+		else if (!strncmp(line, "Exec=", 5))
+			snprintf(s->exec, sizeof(s->exec), "%s", line + 5);
+		else if (!strncmp(line, "DesktopNames=", 13))
+			snprintf(s->desktop, sizeof(s->desktop), "%s", line + 13);
+		else if (!strcmp(line, "Hidden=true") || !strcmp(line, "NoDisplay=true"))
+			hidden = true;
+	}
+	fclose(f);
+	for (char *c = s->desktop; *c; c++)	/* a list; the environment wants colons */
+		if (*c == ';')
+			*c = c[1] ? ':' : 0;
+	return s->exec[0] && !hidden;
+}
+
+/* Every Wayland desktop that is installed, however it got there. */
+static int sessions(struct session *list, int max)
+{
+	static const char *const dirs[] = {
+		"/usr/share/wayland-sessions", "/usr/local/share/wayland-sessions",
+	};
+	int n = 0;
+
+	for (int d = 0; d < 2; d++) {
+		DIR *dir = opendir(dirs[d]);
+		struct dirent *e;
+
+		while (dir && n < max && (e = readdir(dir))) {
+			size_t l = strlen(e->d_name);
+
+			if (l > 8 && !strcmp(e->d_name + l - 8, ".desktop") &&
+			    read_session(dirs[d], e->d_name, &list[n]))
+				n++;
+		}
+		if (dir)
+			closedir(dir);
+	}
+	return n;
+}
+
+static void login(int fd, const char *user, const char *pass, const char *id)
+{
+	static struct session list[64];
+	int n = sessions(list, 64), i;
+	char why[200] = "";
+	FILE *f;
+
+	if (!password_ok(user, pass)) {
+		say(fd, "ERR Wrong password\n");
+		return;
+	}
+	for (i = 0; i < n && strcmp(list[i].id, id); i++)
+		;
+	if (i == n) {
+		say(fd, "ERR %s is not installed\n", id);
+		return;
+	}
+	run((char *[]){ "systemctl", "stop", UNIT, NULL }, NULL, 0);
+	mkdir("/run/systemd/system", 0755);
+	f = fopen(UNIT_PATH, "we");
+	if (!f) {
+		say(fd, "ERR %s\n", strerror(errno));
+		return;
+	}
+	/* A real logind session on seat0, as a display manager would open one */
+	fprintf(f, "[Unit]\nDescription=Saltioid desktop\n"
+		"After=systemd-user-sessions.service systemd-logind.service dbus.socket\n"
+		"Wants=dbus.socket systemd-logind.service\n"
+		"[Service]\nUser=%s\nPAMName=saltioid\nWorkingDirectory=~\n"
+		"UtmpIdentifier=seat0\nUtmpMode=user\n"
+		"Environment=XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user\n"
+		"Environment=XDG_SESSION_DESKTOP=%s \"XDG_CURRENT_DESKTOP=%s\" \"DESKTOP_SESSION=%s\"\n"
+		"ExecStart=/usr/lib/saltioid/session %s\n"
+		"StandardOutput=journal+console\nStandardError=inherit\n"
+		"KillMode=mixed\nTimeoutStopSec=8\n",
+		user, id, list[i].desktop[0] ? list[i].desktop : id, id, id);
+	fclose(f);
+	run((char *[]){ "systemctl", "daemon-reload", NULL }, NULL, 0);
+	if (run((char *[]){ "systemctl", "start", UNIT, NULL }, why, sizeof(why)))
+		say(fd, "ERR The desktop did not start\n");
+	else
+		say(fd, "OK\n");
+}
+
+static void control(int fd)
+{
+	char b[2048], *l[4] = { "", "", "", "" }, *save = NULL, *t, st[80] = "";
+	size_t n = 0;
+	ssize_t r;
+	int i = 0;
+
+	/* The app shuts its side down after the request */
+	while (n < sizeof(b) - 1 && (r = read(fd, b + n, sizeof(b) - 1 - n)) > 0)
+		n += r;
+	b[n] = 0;
+	for (t = strtok_r(b, "\n", &save); t && i < 4; t = strtok_r(NULL, "\n", &save))
+		l[i++] = t;
+	if (!strcmp(l[0], "PING")) {
+		say(fd, "OK\n");
+	} else if (!strcmp(l[0], "SESSIONS")) {
+		static struct session list[64];
+
+		n = sessions(list, 64);
+		for (i = 0; i < (int)n; i++)
+			say(fd, "%s\t%s\n", list[i].id, list[i].name[0] ? list[i].name : list[i].id);
+	} else if (!strcmp(l[0], "STATUS")) {
+		run((char *[]){ "systemctl", "is-active", UNIT, NULL }, st, sizeof(st));
+		say(fd, "%s\n", st);
+	} else if (!strcmp(l[0], "LOGIN")) {
+		login(fd, l[1], l[2], l[3]);
+	} else if (!strcmp(l[0], "LOGOUT")) {
+		run((char *[]){ "systemctl", "stop", UNIT, NULL }, NULL, 0);
+		say(fd, "OK\n");
+	} else if (!strcmp(l[0], "POWEROFF")) {
+		say(fd, "OK\n");
+		run((char *[]){ "systemctl", "poweroff", NULL }, NULL, 0);
+	} else {
+		say(fd, "ERR Unknown request\n");
+	}
+}
+
+/* ---- terminal ---- */
+
+static bool read_line(int fd, char *b, size_t max)
+{
+	size_t n = 0;
+
+	while (n < max - 1) {
+		if (read(fd, b + n, 1) != 1)
+			return false;
+		if (b[n] == '\n') {
+			b[n] = 0;
+			return true;
+		}
+		n++;
+	}
+	return false;
+}
+
+static bool read_all(int fd, void *b, size_t n)
+{
+	for (size_t o = 0; o < n;) {
+		ssize_t r = read(fd, (char *)b + o, n - o);
+
+		if (r <= 0)
+			return false;
+		o += r;
+	}
+	return true;
+}
+
+static bool write_all(int fd, const void *b, size_t n)
+{
+	for (size_t o = 0; o < n;) {
+		ssize_t r = write(fd, (const char *)b + o, n - o);
+
+		if (r <= 0)
+			return false;
+		o += r;
+	}
+	return true;
+}
+
+static void terminal(int fd)
+{
+	char cmd[16], user[80], pass[512], size[32];
+	struct winsize ws = { 24, 80, 0, 0 };
+	uint8_t buf[65536];
+	int m;
+	pid_t pid;
+
+	if (!read_line(fd, cmd, sizeof(cmd)) || strcmp(cmd, "SHELL") ||
+	    !read_line(fd, user, sizeof(user)) || !read_line(fd, pass, sizeof(pass)) ||
+	    !read_line(fd, size, sizeof(size)))
+		return;
+	sscanf(size, "%hu %hu", &ws.ws_col, &ws.ws_row);
+	if (!password_ok(user, pass)) {
+		say(fd, "ERR Wrong password\n");
+		return;
+	}
+	memset(pass, 0, sizeof(pass));
+	pid = forkpty(&m, NULL, NULL, &ws);
+	if (!pid) {
+		setenv("TERM", "xterm-256color", 1);
+		execlp("login", "login", "-p", "-f", user, NULL);
+		execlp("su", "su", "-", user, NULL);
+		_exit(127);
+	}
+	if (pid < 0) {
+		say(fd, "ERR %s\n", strerror(errno));
+		return;
+	}
+	say(fd, "OK\n");
+	for (;;) {
+		struct pollfd p[2] = { { fd, POLLIN, 0 }, { m, POLLIN, 0 } };
+
+		if (poll(p, 2, -1) < 0)
+			break;
+		if (p[1].revents) {
+			ssize_t r = read(m, buf, sizeof(buf));
+
+			if (r <= 0 || !write_all(fd, buf, r))
+				break;
+		}
+		if (p[0].revents) {
+			uint8_t h[3];
+			unsigned n;
+
+			if (!read_all(fd, h, 3))
+				break;
+			n = h[1] << 8 | h[2];
+			if (!read_all(fd, buf, n))
+				break;
+			if (h[0] == 0 && !write_all(m, buf, n))
+				break;
+			if (h[0] == 1 && n == 4) {
+				ws.ws_col = buf[0] << 8 | buf[1];
+				ws.ws_row = buf[2] << 8 | buf[3];
+				ioctl(m, TIOCSWINSZ, &ws);
+			}
+		}
+	}
+	close(m);		/* hangs the shell up */
+	kill(pid, SIGHUP);
+	waitpid(pid, NULL, 0);
+}
+
+/* ---- */
+
+static int listen_on(unsigned port)
+{
+	struct sockaddr_vm a = { .svm_family = AF_VSOCK, .svm_port = port, .svm_cid = VMADDR_CID_ANY };
+	int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+	if (fd < 0 || bind(fd, (void *)&a, sizeof(a)) || listen(fd, 16)) {
+		perror("saltioid-agent: vsock");
+		exit(1);
+	}
+	return fd;
+}
+
+int main(void)
+{
+	struct pollfd p[2] = { { listen_on(5000), POLLIN, 0 }, { listen_on(5001), POLLIN, 0 } };
+
+	signal(SIGPIPE, SIG_IGN);
+	for (;;) {
+		if (poll(p, 2, 1000) < 0 && errno != EINTR)
+			return 1;
+		while (waitpid(-1, NULL, WNOHANG) > 0)
+			;
+		for (int i = 0; i < 2; i++) {
+			struct sockaddr_vm a;
+			socklen_t l = sizeof(a);
+			int fd;
+
+			if (!(p[i].revents & POLLIN))
+				continue;
+			fd = accept4(p[i].fd, (void *)&a, &l, SOCK_CLOEXEC);
+			if (fd < 0)
+				continue;
+			if (a.svm_cid == VMADDR_CID_HOST && !fork()) {
+				close(p[0].fd);
+				close(p[1].fd);
+				if (i)
+					terminal(fd);
+				else
+					control(fd);
+				shutdown(fd, SHUT_RDWR);
+				_exit(0);
+			}
+			close(fd);
+		}
+	}
+}

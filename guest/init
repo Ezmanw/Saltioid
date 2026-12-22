@@ -1,0 +1,48 @@
+#!/bin/sh
+# First program of every Saltioid guest (Alpine initramfs), as root.
+#   saltioid.mode=boot     start the system on /dev/ubda
+#   saltioid.mode=install  put a distribution on /dev/ubda, asking on stdin
+# Lines for the app begin with "@@".
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+/bin/busybox --install -s 2>/dev/null
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm /new
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmp /tmp
+exec </dev/console >/dev/console 2>&1
+
+arg() { sed -n "s/.*\b$1=\([^ ]*\).*/\1/p" /proc/cmdline; }
+off() { sync; echo "@@ DONE $1"; sleep 1; poweroff -f; }
+
+net=
+for i in /sys/class/net/*; do
+	[ "$(cat "$i/type")" = 1 ] && [ -e "$i/device" ] && net=${i##*/} && break
+done
+ip link set lo up
+if [ -n "$net" ]; then
+	ip link set "$net" up
+	ip addr add 10.0.2.15/24 dev "$net"
+	ip route add default via 10.0.2.2
+fi
+
+if [ "$(arg saltioid.mode)" = install ]; then
+	/saltioid/install.sh
+	off $?
+fi
+
+e2fsck -p /dev/ubda || [ $? -lt 4 ] || echo "@@ LOG The disk needs repair"
+resize2fs /dev/ubda >/dev/null 2>&1	# the app may have made it larger
+if ! mount -t ext4 -o noatime /dev/ubda /new; then
+	echo "@@ ERR The system's disk cannot be mounted"
+	off 1
+fi
+# The helper always matches the app, whatever the disk was installed with
+/saltioid/setup.sh /new
+echo "@@ BOOT"
+umount /tmp /dev/pts
+mount --move /dev /new/dev
+umount /sys
+umount /proc
+exec switch_root /new /sbin/init

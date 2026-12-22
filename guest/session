@@ -1,0 +1,17 @@
+#!/bin/sh
+# Starts one installed Wayland desktop: session <id>, a file in wayland-sessions.
+[ -r /etc/profile ] && . /etc/profile
+for d in /usr/share/wayland-sessions /usr/local/share/wayland-sessions; do
+	[ -r "$d/$1.desktop" ] || continue
+	cmd=$(sed -n '/^\[Desktop Entry\]/,/^\[[^D]/s/^Exec=//p' "$d/$1.desktop" | head -n 1)
+	eval "set -- $cmd"
+	# A desktop needs a message bus of its own user; systemd normally gives it
+	[ -n "$DBUS_SESSION_BUS_ADDRESS" ] || [ ! -S "$XDG_RUNTIME_DIR/bus" ] ||
+		export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+	if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+		exec dbus-run-session "$@"
+	fi
+	exec "$@"
+done
+echo "saltioid: no desktop called $1" >&2
+exit 1

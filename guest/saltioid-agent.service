@@ -1,0 +1,10 @@
+[Unit]
+Description=Saltioid agent (login screen and terminal in the app)
+After=systemd-user-sessions.service
+
+[Service]
+ExecStart=/usr/lib/saltioid/agent
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
