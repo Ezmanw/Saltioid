@@ -43,6 +43,7 @@
 #include "gpu_core.h"
 #include "input_core.h"
 #include "net_core.h"
+#include "snd_core.h"
 #include "vsock_core.h"
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -82,6 +83,49 @@ static void cursor(void *c, const void *p, uint32_t w, uint32_t h, uint32_t hx, 
 {
 	printf("[dev] pointer %s %ux%u hot %u,%u\n", p ? "image" : "hidden", w, h, hx, hy);
 	fflush(stdout);
+}
+
+static void playing(bool on) { say(on ? "sound starts" : "sound stops"); }
+
+/* Every second: how loud it is and how often it crosses zero, which gives a tone's pitch */
+static void heard(const int16_t *s, int frames)
+{
+	static int n, up[2], last[2], peak[2];
+
+	for (int i = 0; i < frames * 2; i++) {
+		int c = i & 1, v = s[i];
+
+		up[c] += last[c] < 0 && v >= 0;
+		last[c] = v;
+		if (abs(v) > peak[c])
+			peak[c] = abs(v);
+	}
+	if ((n += frames) < SND_RATE)
+		return;
+	printf("[dev] heard left %d Hz peak %d, right %d Hz peak %d\n", up[0], peak[0], up[1], peak[1]);
+	fflush(stdout);
+	n = up[0] = up[1] = peak[0] = peak[1] = 0;
+}
+
+/* As Android's audio output does: small bites, by its own clock */
+static volatile bool pulling;
+static void *output(void *unused)
+{
+	struct timespec t;
+	int16_t b[192 * 2];
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	while (pulling) {
+		snd_pull(b, 192);
+		heard(b, 192);
+		t.tv_nsec += 4000000;
+		if (t.tv_nsec >= 1000000000) {
+			t.tv_nsec -= 1000000000;
+			t.tv_sec++;
+		}
+		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL);
+	}
+	return NULL;
 }
 
 static const struct gpu_sink sink = { .present = present, .log = slog, .cursor = cursor };
@@ -301,7 +345,7 @@ int main(void)
 		"con=null", "initrd=/initramfs.img", "ubd0=/dev/vda", "virtio_uml.device=/tmp/gpu:16",
 		"virtio_uml.device=/tmp/touch:18", "virtio_uml.device=/tmp/kbd:18",
 		"virtio_uml.device=/tmp/mouse:18", "virtio_uml.device=/tmp/pointer:18", "virtio_uml.device=/tmp/vsock:19",
-		"virtio_uml.device=/tmp/net:1", "net.ifnames=0" }, *a;
+		"virtio_uml.device=/tmp/net:1", "virtio_uml.device=/tmp/snd:25", "net.ifnames=0" }, *a;
 	int n = 0, in[2], fd, st;
 	pthread_t t;
 	pid_t pid;
@@ -339,7 +383,7 @@ int main(void)
 	pthread_create(&t, NULL, gpu, NULL);
 	if (gpu_fd < 0 || input_start(INPUT_TOUCH, "/tmp/touch", say) || input_start(INPUT_KEYBOARD, "/tmp/kbd", say) ||
 	    input_start(INPUT_MOUSE, "/tmp/mouse", say) ||
-	    input_start(INPUT_POINTER, "/tmp/pointer", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say))
+	    input_start(INPUT_POINTER, "/tmp/pointer", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say) || snd_start("/tmp/snd", say, playing, heard))
 		say("a device did not start");
 	if (pipe(in))
 		return 1;
@@ -379,6 +423,15 @@ int main(void)
 			shell(l + 6);
 		} else if (!strncmp(l, "frame", 5)) {
 			save();
+		} else if (sscanf(l, "pull %d", &x) == 1) {
+			pthread_t t;
+
+			if (x && !pulling) {
+				pulling = true;
+				pthread_create(&t, NULL, output, NULL);
+				pthread_detach(t);
+			}
+			pulling = x;
 		} else if (sscanf(l, "key %d", &x) == 1) {
 			input_key(x, 1);
 			usleep(50000);

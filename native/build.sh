@@ -14,9 +14,9 @@ done
 $CC -shared -fPIC -O2 -D_GNU_SOURCE -DSODIOID_VIRGL -DSODIOID_SHARE -Wall -Wno-unused-parameter -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
 	-I$L -I$L/include -I$g/third_party -I$g -I$s/glib -I$s/src -I$V/include -I$V/include/virgl \
 	-I${VIRGL_SRC:-$g/out/virgl-src}/virglrenderer/src -o "$o/libsaltioid.so" \
-	jni.c screen.c $g/gpu_core.c $g/gpu_present.c $g/gpu_share.c $g/input_core.c $g/vsock_core.c $g/vdev.c $g/net_core.c \
+	jni.c screen.c sound.c $g/gpu_core.c $g/gpu_present.c $g/gpu_share.c $g/input_core.c $g/vsock_core.c $g/vdev.c $g/net_core.c $g/snd_core.c \
 	$L/libvhost-user.c out/slirp-*.o $V/lib/libvirglrenderer.a $V/lib/libepoxy.a \
-	-landroid -llog -lEGL -lGLESv3 -lnativewindow -ldl -lm
+	-landroid -llog -lEGL -lGLESv3 -lnativewindow -laaudio -ldl -lm
 $NDK/llvm-strip "$o/libsaltioid.so"
 cp "$g/out/mesa/lib/libEGL_sodioid.so" "$o/"
 cp "$g"/out/mesa/lib/libgallium-*.so "$o/"

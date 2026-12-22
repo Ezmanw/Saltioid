@@ -50,6 +50,15 @@ object Native {
     @JvmStatic
     fun onLog(line: String) = Engine.log(line)
 
+    /** The log says every second how long frames take. */
+    external fun speed(on: Boolean)
+
+    /** Linux' sound comes to [onSound] and not out of this device. */
+    external fun soundAway(on: Boolean)
+
+    @JvmStatic
+    fun onSound(pcm: ByteArray) = MirrorHost.sound(pcm)
+
     @JvmStatic
     fun onCursor() = MirrorHost.cursorChanged()
 }

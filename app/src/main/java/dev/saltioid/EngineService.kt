@@ -28,7 +28,7 @@ class EngineService : Service() {
             PendingIntent.getActivity(this, n, Intent(this, cls), PendingIntent.FLAG_IMMUTABLE)
         val off = PendingIntent.getService(this, 3, Intent(this, EngineService::class.java).setAction(OFF), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, "linux")
-            .setSmallIcon(R.drawable.icon).setContentTitle("Linux is running").setOngoing(true)
+            .setSmallIcon(R.drawable.icon_one).setContentTitle("Linux is running").setOngoing(true)
             .setContentIntent(open(MainActivity::class.java, 1))
             .addAction(Notification.Action.Builder(null, "Desktop", open(DesktopActivity::class.java, 2)).build())
             .addAction(Notification.Action.Builder(null, "Shut down", off).build())

@@ -2,6 +2,9 @@ package dev.saltioid
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.os.Build
@@ -13,64 +16,44 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-@Composable
-fun SaltioidTheme(content: @Composable () -> Unit) {
-    val c = LocalContext.current
-    val dark = isSystemInDarkTheme()
-    MaterialTheme(if (dark) dynamicDarkColorScheme(c) else dynamicLightColorScheme(c), content = content)
-}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,7 +63,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Page { Home, Distro, Desktop, Account, Mirror, Settings }
+/** In order of depth: going further slides one way, coming back the other. */
+private enum class Page { Home, Install, Distro, Desktop, Account, Mirror, Settings }
 
 @Composable
 fun Root() {
@@ -105,31 +89,40 @@ fun Root() {
         }
     }
     val s = state
-    when {
-        s is State.Installing -> InstallScreen(s)
-        page == Page.Mirror -> MirrorScreen { page = Page.Home }
-        page == Page.Settings -> SettingsScreen { page = Page.Home }
-        page == Page.Distro || (page == Page.Home && first) -> {
-            val failed = (s as? State.Failed)?.why
-            WelcomeScreen(first, failed, { page = Page.Home }, { page = Page.Mirror }) { distro = it.id; page = Page.Desktop }
-        }
-        page == Page.Desktop -> DesktopScreen(DISTROS.first { it.id == distro }, { page = if (first) Page.Home else Page.Distro }) {
-            desktop = it.id
-            page = Page.Account
-        }
-        page == Page.Account -> AccountScreen({ page = Page.Desktop }) { user, password, gb ->
-            val go = {
+    // Screens on their way out still draw: they need what they showed last
+    var installing by remember { mutableStateOf(State.Installing("", 0, "")) }
+    if (s is State.Installing) installing = s
+    var shown by remember { mutableStateOf<LinuxSystem?>(null) }
+    (ready.find { it.id == current } ?: ready.lastOrNull())?.let { shown = it }
+
+    val at = when {
+        s is State.Installing -> Page.Install
+        page == Page.Home && first -> Page.Distro
+        else -> page
+    }
+    AnimatedContent(at, label = "page", transitionSpec = {
+        val way = if (targetState > initialState) 1 else -1
+        val move = spring<androidx.compose.ui.unit.IntOffset>(0.85f, Spring.StiffnessMediumLow)
+        (slideInHorizontally(move) { way * it / 4 } + fadeIn()) togetherWith (slideOutHorizontally(move) { -way * it / 4 } + fadeOut())
+    }) { p ->
+        when (p) {
+            Page.Install -> InstallScreen(installing)
+            Page.Mirror -> MirrorScreen { page = Page.Home }
+            Page.Settings -> SettingsScreen { page = Page.Home }
+            Page.Distro -> WelcomeScreen(first, (s as? State.Failed)?.why, { page = Page.Home }, { page = Page.Mirror }) { distro = it.id; page = Page.Desktop }
+            Page.Desktop -> DISTROS.find { it.id == distro }?.let { d ->
+                DesktopScreen(d, { page = if (first) Page.Home else Page.Distro }) { desktop = it.id; page = Page.Account }
+            }
+            Page.Account -> AccountScreen({ page = Page.Desktop }) { user, password, gb ->
                 val n = App.systems.create(DISTROS.first { it.id == distro }, DESKTOPS.first { it.id == desktop }, user, gb)
                 current = n.id
                 page = Page.Home
                 Engine.install(c.applicationContext, n, password)
             }
-            go()
-        }
-        else -> {
-            val sys = ready.find { it.id == current } ?: ready.last()
-            LaunchedEffect(sys.id) { Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }
-            LoginScreen(sys, ready, s, { current = it }, { page = Page.Distro }, { page = Page.Mirror }, { page = Page.Settings })
+            Page.Home -> shown?.let { sys ->
+                LaunchedEffect(sys.id) { if (at == Page.Home) Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }
+                LoginScreen(sys, ready, s, { current = it }, { page = Page.Distro }, { page = Page.Mirror }, { page = Page.Settings })
+            }
         }
     }
 }
@@ -137,69 +130,101 @@ fun Root() {
 /** Title, back or another button, and a scrolling column that stays narrow on tablets. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Page(title: String, nav: @Composable () -> Unit = {}, action: @Composable () -> Unit = {}, pinned: @Composable ColumnScope.() -> Unit = {}, body: @Composable ColumnScope.() -> Unit) {
-    // pinned: stays in view while the rest scrolls
-    Scaffold(topBar = {
-        Column {
-            LargeTopAppBar({ Text(title) }, navigationIcon = nav, actions = { action() })
-            Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp), content = pinned)
-        }
-    }) { pad ->
+private fun Page(title: String, nav: @Composable () -> Unit = {}, action: @Composable () -> Unit = {}, bottom: (@Composable ColumnScope.() -> Unit)? = null, body: @Composable ColumnScope.() -> Unit) {
+    val bar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        Modifier.nestedScroll(bar.nestedScrollConnection),
+        topBar = { LargeTopAppBar({ Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }, navigationIcon = nav, actions = { action() }, scrollBehavior = bar) },
+        // bottom: the next step, always within the thumb's reach
+        bottomBar = {
+            if (bottom != null) Surface(color = MaterialTheme.colorScheme.surface) {
+                Box(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(16.dp), Alignment.Center) {
+                    Column(Modifier.widthIn(max = 560.dp), Arrangement.spacedBy(8.dp), content = bottom)
+                }
+            }
+        },
+    ) { pad ->
         Column(
-            Modifier.padding(pad).imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
+            Modifier.padding(pad).then(if (bottom == null) Modifier.imePadding() else Modifier).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), Arrangement.spacedBy(12.dp), content = body)
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(32.dp))
         }
     }
 }
 
 @Composable
-private fun Back(on: () -> Unit) = IconButton(on) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+private fun Back(on: () -> Unit) = FilledTonalIconButton(on, Modifier.padding(start = 8.dp).size(48.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+
+private fun Context.copyDetails() = getSystemService(ClipboardManager::class.java)
+    .setPrimaryClip(ClipData.newPlainText("Saltioid", Engine.logs.value.joinToString("\n")))
 
 @Composable
-private fun Choice(name: String, about: String, onClick: () -> Unit) {
-    Card(onClick, Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
-            Text(name, style = MaterialTheme.typography.titleMedium)
-            Text(about, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Problem(why: String, retry: (() -> Unit)? = null) {
+    val c = LocalContext.current
+    val (title, advice) = explain(why)
+    val col = MaterialTheme.colorScheme
+    Card(Modifier.fillMaxWidth().appear(0), colors = CardDefaults.cardColors(col.errorContainer, col.onErrorContainer), shape = MaterialTheme.shapes.large) {
+        Column(Modifier.padding(20.dp), Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Warning, null)
+                Text(title, style = MaterialTheme.typography.titleLarge)
+            }
+            Text(advice)
+            Text(why, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (retry != null) Button(retry, colors = ButtonDefaults.buttonColors(col.error, col.onError)) { Text("Try again") }
+                TextButton({ c.copyDetails() }, colors = ButtonDefaults.textButtonColors(contentColor = col.onErrorContainer)) { Text("Copy details") }
+            }
         }
     }
 }
-
-@Composable
-private fun Problem(text: String) = Card(
-    Modifier.fillMaxWidth(),
-    colors = CardDefaults.cardColors(MaterialTheme.colorScheme.errorContainer),
-) { Text(text, Modifier.padding(16.dp)) }
 
 @Composable
 fun WelcomeScreen(first: Boolean, failed: String?, onBack: () -> Unit, onMirror: () -> Unit, onPick: (Distro) -> Unit) {
+    var all by rememberSaveable { mutableStateOf(false) }
     Page(if (first) "Welcome to Saltioid" else "Add a system", { if (!first) Back(onBack) }) {
         if (failed != null) Problem(failed)
-        Text("Which Linux would you like to use?", style = MaterialTheme.typography.titleLarge)
-        for (d in DISTROS) Choice(d.name, d.about) { onPick(d) }
-        if (first) TextButton(onMirror) { Text("Use this device as another phone's screen") }
+        Text("Which Linux would you like to use?", Modifier.appear(0), style = MaterialTheme.typography.titleLarge)
+        @Composable
+        fun one(d: Distro, i: Int) = Choice(d.name, d.about, Modifier.appear(i), if (d.fresh) "New" else null, { Badge(d.id, 56.dp) }) { onPick(d) }
+        DISTROS.filter { it.group == POPULAR }.forEachIndexed { i, d -> one(d, i + 1) }
+        if (!all) BigButton("Show ${DISTROS.count { it.group != POPULAR }} more", { all = true }, Modifier.appear(8), icon = Icons.Default.KeyboardArrowDown, tonal = true)
+        else DISTROS.filter { it.group != POPULAR }.groupBy { it.group }.entries.fold(0) { n, (group, some) ->
+            Text(group, Modifier.padding(top = 12.dp).appear(n), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            some.forEachIndexed { i, d -> one(d, n + i + 1) }
+            n + some.size + 1
+        }
+        if (first) Choice("Be a screen", "Use this device as another phone's screen", Modifier.appear(9), sign = { Sign(Pics.Tablet) }, onClick = onMirror)
     }
 }
+
+@Composable
+private fun Sign(icon: androidx.compose.ui.graphics.vector.ImageVector) =
+    Surface(Modifier.size(56.dp), CircleShape, MaterialTheme.colorScheme.tertiaryContainer) { Icon(icon, null, Modifier.padding(16.dp)) }
 
 @Composable
 fun DesktopScreen(distro: Distro, onBack: () -> Unit, onPick: (Desktop) -> Unit) {
-    Page(distro.name, { Back(onBack) }) {
-        Text("Which Desktop would you like to use?", style = MaterialTheme.typography.titleLarge)
-        for (d in distro.choices) Choice(d.name, d.about) { onPick(d) }
+    Page(distro.name, { Back(onBack) }, { Badge(distro.id, 44.dp, Modifier.padding(end = 12.dp)) }) {
+        Text("Which Desktop would you like to use?", Modifier.appear(0), style = MaterialTheme.typography.titleLarge)
+        Text("You can add others later.", Modifier.appear(0), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        distro.choices.forEachIndexed { i, d -> Choice(d.name, d.about, Modifier.appear(i + 1), sign = { DesktopSign(d.id) }) { onPick(d) } }
     }
 }
 
 @Composable
-private fun Password(value: String, label: String, last: Boolean, error: Boolean = false, onDone: () -> Unit = {}, on: (String) -> Unit) =
+private fun Password(value: String, label: String, last: Boolean, error: Boolean = false, onDone: () -> Unit = {}, on: (String) -> Unit) {
+    var see by remember { mutableStateOf(false) }
     OutlinedTextField(
-        value, on, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, isError = error,
-        visualTransformation = PasswordVisualTransformation(),
+        value, on, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, isError = error, shape = MaterialTheme.shapes.medium,
+        leadingIcon = { Icon(Icons.Default.Lock, null) },
+        trailingIcon = { if (value.isNotEmpty()) IconButton({ see = !see }) { Icon(Pics.Eye, if (see) "Hide" else "Show", tint = if (see) MaterialTheme.colorScheme.primary else LocalContentColor.current) } },
+        visualTransformation = if (see) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = if (last) ImeAction.Done else ImeAction.Next),
         keyboardActions = KeyboardActions(onDone = { onDone() }),
     )
+}
 
 @Composable
 fun AccountScreen(onBack: () -> Unit, onDone: (String, String, Int) -> Unit) {
@@ -208,44 +233,88 @@ fun AccountScreen(onBack: () -> Unit, onDone: (String, String, Int) -> Unit) {
     var p2 by remember { mutableStateOf("") }
     var gb by rememberSaveable { mutableIntStateOf(32) }
     val userOk = Regex("[a-z][a-z0-9_-]{0,30}").matches(user) && user != "root"
-    Page("Set a password", { Back(onBack) }) {
-        Text("You log in with it, and Linux asks for it before installing things.")
+    val ok = userOk && p1.isNotEmpty() && p1 == p2
+    Page("Set a password", { Back(onBack) }, bottom = {
+        BigButton("Install", { onDone(user, p1, gb) }, enabled = ok, icon = Icons.Default.Check)
+        Centered("Downloads up to 2 GB. Wi-Fi is a good idea.")
+    }) {
+        Text("You log in with it, and Linux asks for it before installing things.", Modifier.appear(0))
         OutlinedTextField(
-            user, { user = it }, Modifier.fillMaxWidth(), label = { Text("User name") }, singleLine = true, isError = !userOk,
-            supportingText = { if (!userOk) Text("Lower-case letters and digits, starting with a letter") },
+            user, { user = it }, Modifier.fillMaxWidth().appear(1), label = { Text("User name") }, singleLine = true, isError = !userOk, shape = MaterialTheme.shapes.medium,
+            leadingIcon = { Icon(Icons.Default.Person, null) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            supportingText = if (userOk) null else ({ Text("Lower-case letters and digits, starting with a letter") }),
         )
         Password(p1, "Password", false) { p1 = it }
-        Password(p2, "Password again", true, p2.isNotEmpty() && p1 != p2) { p2 = it }
-        Text("Room for Linux, at most", style = MaterialTheme.typography.titleMedium)
+        Password(p2, "Password again", true, p2.isNotEmpty() && !p1.startsWith(p2), { if (ok) onDone(user, p1, gb) }) { p2 = it }
+        Text("Room for Linux, at most", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             val sizes = listOf(16, 32, 64, 128)
-            sizes.forEachIndexed { i, n -> SegmentedButton(gb == n, { gb = n }, SegmentedButtonDefaults.itemShape(i, sizes.size)) { Text("$n GB") } }
+            sizes.forEachIndexed { i, n -> SegmentedButton(gb == n, { gb = n }, SegmentedButtonDefaults.itemShape(i, sizes.size), Modifier.heightIn(min = 52.dp)) { Text("$n GB") } }
         }
-        Button({ onDone(user, p1, gb) }, Modifier.fillMaxWidth(), enabled = userOk && p1.isNotEmpty() && p1 == p2) { Text("Install") }
-        Text(
-            "Downloads up to 2 GB. Wi-Fi is a good idea.",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Text("Only what Linux uses is taken from this device.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+/** The parts of an installation and the percentage each begins at, as in guest/install.sh. */
+val STAGES = listOf(0 to "Prepare the disk", 4 to "Download", 26 to "Unpack", 30 to "Install the desktop", 92 to "Create your account", 95 to "Finish")
+
+@Composable
+private fun since(start: Long): Int {
+    var now by remember(start) { mutableLongStateOf(System.nanoTime()) }
+    LaunchedEffect(start) { while (true) { delay(500); now = System.nanoTime() } }
+    return ((now - start) / 1_000_000_000).toInt().coerceAtLeast(0)
 }
 
 @Composable
 fun InstallScreen(s: State.Installing) {
     val logs by Engine.logs.collectAsState()
-    Page("Installing", pinned = {
-        LinearProgressIndicator({ s.percent / 100f }, Modifier.fillMaxWidth())
-        Text("${s.percent}% · ${s.text}")
-    }) {
-        Text("You can leave the app. Linux goes on installing.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val start = rememberSaveable { System.nanoTime() }
+    Page("Installing") {
+        Ring(s.percent / 100f, Modifier.align(Alignment.CenterHorizontally).padding(8.dp).size(240.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("${s.percent}%", style = MaterialTheme.typography.displayMedium, fontWeight = FontWeight.Bold)
+                val m = since(start) / 60
+                Text(if (m == 0) "just started" else "$m min so far", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Centered(s.text, Modifier.heightIn(min = 40.dp))
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainerHigh), shape = MaterialTheme.shapes.large) {
+            Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) {
+                val now = STAGES.indexOfLast { s.percent >= it.first }
+                STAGES.forEachIndexed { i, (_, name) -> Stage(name, i < now || s.percent == 100, i == now && s.percent < 100) }
+            }
+        }
+        Centered("You can leave the app. Linux goes on installing.")
         Logs(logs)
     }
 }
 
 @Composable
+private fun Stage(name: String, done: Boolean, now: Boolean) = Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+    val c = MaterialTheme.colorScheme
+    Box(Modifier.size(26.dp), Alignment.Center) {
+        AnimatedContent(if (done) 2 else if (now) 1 else 0, label = "stage", transitionSpec = { (scaleIn(spring(Spring.DampingRatioMediumBouncy)) + fadeIn()) togetherWith fadeOut() }) {
+            when (it) {
+                2 -> Surface(Modifier.size(26.dp), CircleShape, c.primary) { Icon(Icons.Default.Check, "Done", Modifier.padding(4.dp), c.onPrimary) }
+                1 -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                else -> Box(Modifier.size(12.dp).background(c.outlineVariant, CircleShape))
+            }
+        }
+    }
+    Text(name, style = MaterialTheme.typography.titleMedium, color = if (done || now) c.onSurface else c.onSurfaceVariant, fontWeight = if (now) FontWeight.Bold else null)
+}
+
+@Composable
 private fun Logs(lines: List<String>) {
     var open by rememberSaveable { mutableStateOf(false) }
-    TextButton({ open = !open }) { Text(if (open) "Hide details" else "Show details") }
-    if (open) Text(lines.takeLast(80).joinToString("\n"), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+    val c = LocalContext.current
+    Column(Modifier.fillMaxWidth().animateContentSize()) {
+        Row {
+            TextButton({ open = !open }) { Text(if (open) "Hide details" else "Show details") }
+            if (open) TextButton({ c.copyDetails() }) { Text("Copy details") }
+        }
+        if (open) Text(lines.takeLast(80).joinToString("\n"), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+    }
 }
 
 /** Android 12+ kills apps with many processes; a desktop has far more than its 32. */
@@ -256,20 +325,60 @@ private fun ProcessLimitHint() {
         runCatching { Settings.Global.getString(c.contentResolver, "settings_enable_monitor_phantom_procs") != "false" }.getOrDefault(true)
     }
     var hidden by rememberSaveable { mutableStateOf(false) }
-    if (!limited || hidden) return
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.tertiaryContainer)) {
-        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
-            Text("If Linux closes by itself", style = MaterialTheme.typography.titleMedium)
-            Text("Android stops apps that run many programs. In Developer options, turn on \"Disable child process restrictions\".")
-            Row {
-                TextButton({ runCatching { c.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) } }) { Text("Developer options") }
-                TextButton({ hidden = true }) { Text("Hide") }
+    AnimatedVisibility(limited && !hidden) {
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.tertiaryContainer), shape = MaterialTheme.shapes.large) {
+            Column(Modifier.padding(20.dp), Arrangement.spacedBy(8.dp)) {
+                Text("If Linux closes by itself", style = MaterialTheme.typography.titleMedium)
+                Text("Android stops apps that run many programs. In Developer options, turn on \"Disable child process restrictions\".")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton({ runCatching { c.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) } }) { Text("Developer options") }
+                    TextButton({ hidden = true }) { Text("Hide") }
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** How far a start is, going by how long the last one took: never quite there before it is. */
+fun startPart(seconds: Float, last: Float): Float = if (last <= 0) 0f else (seconds / last).let { if (it < 0.9f) it else 1 - 0.1f / (1 + (it - 0.9f) * 10) }
+
+@Composable
+private fun Hero(sys: LinuxSystem, state: State, ready: Boolean, retry: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val failed = state as? State.Failed
+    if (failed != null && failed.id == sys.id) return Problem(failed.why, retry)
+    val off = state is State.Off
+    val doing by Engine.doing.collectAsState()
+    Card(Modifier.fillMaxWidth().animateContentSize(spring(0.8f, Spring.StiffnessMediumLow)), colors = CardDefaults.cardColors(c.primaryContainer, c.onPrimaryContainer), shape = MaterialTheme.shapes.extraLarge) {
+        Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Badge(sys.distro, 72.dp, busy = !ready && !off)
+                Column(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) {
+                    Text(sys.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    AnimatedContent(if (off) "Off" else if (ready) "Ready" else "Starting", label = "status") {
+                        if (it == "Ready") Pill(it, c.primary, c.onPrimary) else Pill(it, c.surface, c.onSurface)
+                    }
+                }
+            }
+            if (!ready && !off) {
+                val last = remember(sys.id) { runCatching { Prefs.startTime(sys.id) }.getOrDefault(0) / 1000f }
+                val sec = since(Engine.startedAt)
+                if (last > 0) {
+                    val p by animateFloatAsState(startPart(sec.toFloat(), last), spring(1f, Spring.StiffnessVeryLow), label = "start")
+                    LinearProgressIndicator({ p }, Modifier.fillMaxWidth().height(10.dp))
+                } else LinearProgressIndicator(Modifier.fillMaxWidth().height(10.dp))
+                val left = (last - sec).toInt()
+                Text(
+                    doing.ifEmpty { "Starting Linux" } + if (left > 2) " · about $left s" else if (last == 0f) " · $sec s" else "",
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (off) BigButton("Start Linux", retry, icon = Icons.Default.PlayArrow)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(
     sys: LinuxSystem, all: List<LinuxSystem>, state: State,
@@ -286,7 +395,7 @@ fun LoginScreen(
     val ready = (state as? State.Ready)?.takeIf { it.id == sys.id }
     val sessions = ready?.sessions.orEmpty() + Session("terminal", "Terminal")
     var picked by rememberSaveable(sys.id) { mutableStateOf<String?>(null) }
-    val wanted = mapOf("phosh" to "phosh", "gnome" to "gnome", "plasma" to "plasma", "plasma-mobile" to "plasma-mobile", "xfce" to "xfce", "sway" to "sway")[sys.desktop]
+    val wanted = sys.desktop.takeIf { it != "terminal" }
     val session = sessions.find { it.id == picked }
         ?: sessions.find { it.id == wanted } ?: sessions.find { wanted != null && it.id.startsWith(wanted) } ?: sessions.first()
 
@@ -301,49 +410,50 @@ fun LoginScreen(
         scope.launch {
             // A desktop must start at the size of the screen it is for, not find out later
             c.linuxMode().run { Native.setSize(w, h, mmW, mmH) }
+            val before = Native.frames()
             error = Engine.login(sys.user, password, session.id, (c as? Activity)?.panel().orEmpty())
             busy = false
             if (error == null) {
                 password = ""
-                c.startActivity(Intent(c, DesktopActivity::class.java))
+                c.startActivity(Intent(c, DesktopActivity::class.java).putExtra("name", session.name).putExtra("distro", sys.distro).putExtra("frames", before))
             }
         }
     }
     Page(
         "Hello, ${sys.user}",
-        { IconButton({ sheet = true }) { Icon(Icons.Default.Add, "Systems") } },
-        { IconButton(onSettings) { Icon(Icons.Default.Settings, "Settings") } },
+        { FilledTonalIconButton({ sheet = true }, Modifier.padding(start = 8.dp).size(48.dp)) { Icon(Icons.Default.Add, "Systems") } },
+        { FilledTonalIconButton(onSettings, Modifier.padding(end = 8.dp).size(48.dp)) { Icon(Icons.Default.Settings, "Settings") } },
     ) {
-        Text(sys.name, style = MaterialTheme.typography.titleMedium)
-        when {
-            state is State.Failed && state.id == sys.id -> {
-                Problem(state.why)
-                FilledTonalButton({ Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }) { Text("Start again") }
-            }
-            state is State.Off -> FilledTonalButton({ Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }) { Text("Start Linux") }
-            ready == null -> {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("Starting Linux")
+        if (all.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            for (s in all) FilterChip(
+                s.id == sys.id, { onSwitch(s.id) }, { Text(s.name, style = MaterialTheme.typography.titleSmall) }, Modifier.height(52.dp),
+                leadingIcon = { Badge(s.distro, 32.dp) }, shape = CircleShape,
+            )
+        }
+        Hero(sys, state, ready != null) { Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }
+        AnimatedVisibility(ready != null, enter = expandVertically(spring(0.8f, Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Open", style = MaterialTheme.typography.titleMedium)
+                FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+                    for (x in sessions) FilterChip(
+                        x.id == session.id, { picked = x.id }, { Text(x.name, style = MaterialTheme.typography.titleSmall) }, Modifier.height(48.dp), shape = MaterialTheme.shapes.medium,
+                        leadingIcon = { Icon(if (x.id == session.id) Icons.Default.Check else if (x.id == "terminal") Pics.Terminal else Pics.Monitor, null, Modifier.size(20.dp)) },
+                    )
+                }
             }
         }
         Password(password, "Password", true, error != null, ::login) { password = it; error = null }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        var menu by remember { mutableStateOf(false) }
-        ExposedDropdownMenuBox(menu, { menu = it }) {
-            OutlinedTextField(
-                session.name, {}, Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-                readOnly = true, label = { Text("Desktop") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(menu) },
-            )
-            ExposedDropdownMenu(menu, { menu = false }) {
-                for (x in sessions) DropdownMenuItem({ Text(x.name) }, { picked = x.id; menu = false })
-            }
-        }
-        Button(::login, Modifier.fillMaxWidth(), enabled = ready != null && !busy && password.isNotEmpty()) {
-            Text(if (busy) "Logging in" else "Log in")
-        }
-        if (busy) Text("The first log-in can take a few minutes.")
+        AnimatedVisibility(error != null) { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) }
+        BigButton(if (busy) "Logging in" else "Log in", ::login, enabled = ready != null && !busy && password.isNotEmpty(), busy = busy, icon = Icons.AutoMirrored.Filled.ArrowForward)
+        AnimatedVisibility(busy) { Centered("The first log-in can take a few minutes.") }
         OutsideSwitch()
         if (tablet && ready != null) TabletSwitch()
+        Tiles(
+            { m -> Tile("Files", Pics.Folder, m) { openFiles(c, sys.id) } },
+            { m -> Tile("New system", Icons.Default.Add, m, onClick = onAdd) },
+            { m -> Tile("Be a screen", Pics.Tablet, m, onClick = onMirror) },
+            if (ready != null) ({ m -> Tile("Shut down", Pics.Power, m) { Engine.shutdownAsync(c.applicationContext) } }) else null,
+        )
         ProcessLimitHint()
         val logs by Engine.logs.collectAsState()
         Logs(logs)
@@ -370,9 +480,8 @@ private fun OutsideSwitch() {
     }
     val wanted by Outside.wanted.collectAsState()
     d?.let {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Text("Show on ${it.name}", Modifier.weight(1f))
-            Switch(wanted ?: Outside.isMonitor(it), { on -> Outside.wanted.value = on })
+        Card(Modifier.fillMaxWidth().appear(0), shape = MaterialTheme.shapes.large) {
+            Toggle("Show on ${it.name}", "This screen becomes the touchpad", Pics.Monitor, wanted ?: Outside.isMonitor(it)) { on -> Outside.wanted.value = on }
         }
     }
 }
@@ -383,10 +492,10 @@ private fun TabletSwitch() {
     val c = LocalContext.current
     val code by MirrorHost.code.collectAsState()
     val client by MirrorHost.client.collectAsState()
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        Text("Tablet", Modifier.weight(1f))
-        Text(if (client != null) "Connected" else code.orEmpty(), color = MaterialTheme.colorScheme.primary)
-        Switch(code != null, { if (it) MirrorHost.start(c.applicationContext) else MirrorHost.stop() })
+    Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+        Toggle("Tablet", if (client != null) "Connected" else code?.let { "Code $it" } ?: "Show Linux on it", Pics.Tablet, code != null) {
+            if (it) MirrorHost.start(c.applicationContext) else MirrorHost.stop()
+        }
     }
 }
 
@@ -413,76 +522,84 @@ object Prefs {
     var cores: Int
         get() = p.getInt("cores", 0)
         set(v) = p.edit().putInt("cores", v).apply()
+    /** How long the last start of a system took, in ms; 0: it never did. */
+    fun startTime(id: String) = p.getInt("start-$id", 0)
+    fun startTime(id: String, ms: Int) = p.edit().putInt("start-$id", ms).apply()
+
+    /** How fast the picture comes, in a corner of it. */
+    var speed: Boolean
+        get() = p.getBoolean("speed", false)
+        set(v) = p.edit().putBoolean("speed", v).apply()
+
+    /** A switch for a tablet on the log-in screen. */
     var tablet: Boolean
         get() = p.getBoolean("tablet", false)
         set(v) = p.edit().putBoolean("tablet", v).apply()
 }
 
 @Composable
-private fun Amount(name: String, now: String, about: String, value: Int, range: IntRange, onChange: (Int) -> Unit, onDone: () -> Unit) = ListItem(
-    { Text(name) },
-    supportingContent = {
-        Column {
-            Text(now)
-            Slider(
-                value.toFloat(), { onChange(Math.round(it)) }, Modifier.semantics { contentDescription = name },
-                valueRange = range.first.toFloat()..range.last.toFloat(), steps = (range.last - range.first - 1).coerceAtLeast(0), onValueChangeFinished = onDone,
-            )
-            Text(about)
+private fun Amount(name: String, now: String, about: String, icon: androidx.compose.ui.graphics.vector.ImageVector, value: Int, range: IntRange, onChange: (Int) -> Unit, onDone: () -> Unit) =
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         }
-    },
-)
+        Text(now, Modifier.padding(start = 40.dp), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+        Slider(
+            value.toFloat(), { onChange(Math.round(it)) }, Modifier.semantics { contentDescription = name },
+            valueRange = range.first.toFloat()..range.last.toFloat(), steps = (range.last - range.first - 1).coerceAtLeast(0), onValueChangeFinished = onDone,
+        )
+        Text(about, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 
 @Composable
 fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { Prefs.tablet = it }, onBack: () -> Unit) {
     var tablet by remember { mutableStateOf(initial) }
-    fun set(on: Boolean) {
-        tablet = on
-        save(on)
-        if (!on) MirrorHost.stop()
-    }
+    val c = LocalContext.current
     Page("Settings", { Back(onBack) }) {
-        ListItem(
-            { Text("Tablet as the screen") },
-            Modifier.toggleable(tablet, role = Role.Switch, onValueChange = ::set),
-            supportingContent = { Text("Adds a switch to the log-in screen. Open Saltioid on the tablet and enter the code beside it. It is only needed the first time.") },
-            trailingContent = { Switch(tablet, null) },
-        )
-        val c = LocalContext.current
-        val total = remember { Engine.totalMemory(c) }
-        var gb by remember { mutableIntStateOf(Prefs.memory) }
-        val most = Engine.mostMemory(total)
-        Amount(
-            "Memory for Linux", if (gb == 0) "Automatic: %.1f GB".format(Engine.autoMemory(total) / 1024f) else "${minOf(gb, most)} GB",
-            "From the next start of a system. If Android closes Saltioid or other apps, use less.",
-            if (gb == 0) 1 else minOf(gb, most), 1..most, { gb = if (it < 2) 0 else it }, // the leftmost place is automatic
-        ) { Prefs.memory = gb }
-        val all = Engine.allCores()
-        var cores by remember { mutableIntStateOf(Prefs.cores.let { if (it == 0) all else minOf(it, all) }) }
-        if (all > 1) Amount(
-            "Processor cores for Linux", if (cores == all) "All $all" else "$cores of $all", "From the next start of a system. Fewer keep the phone cooler.",
-            cores, 1..all, { cores = it },
-        ) { Prefs.cores = if (cores == all) 0 else cores }
-        var gpu by remember { mutableStateOf(Prefs.keepOnGpu) }
-        ListItem(
-            { Text("Keep frames on the GPU") },
-            Modifier.toggleable(gpu, role = Role.Switch, onValueChange = { gpu = it; Prefs.keepOnGpu = it; if (it) Engine.retryGpu(c) }),
-            supportingContent = { Text("Faster. From the next start of a system. Turn it off if the picture looks wrong.") },
-            trailingContent = { Switch(gpu, null) },
-        )
-        var tablets by remember { mutableStateOf(Pairs.tablets().size) }
-        if (tablets > 0) ListItem(
-            { Text("Forget tablets") }, Modifier.clickable { Pairs.forgetTablets(); tablets = 0 },
-            supportingContent = { Text("$tablets can connect without the code") },
-        )
+        Section("Screens", 0) {
+            Toggle("Tablet as the screen", "Adds a switch to the log-in screen. Open Saltioid on the tablet and enter the code. It is only needed the first time.", Pics.Tablet, tablet) {
+                tablet = it
+                save(it)
+                if (!it) MirrorHost.stop()
+            }
+            var tablets by remember { mutableIntStateOf(Pairs.tablets().size) }
+            if (tablets > 0) Action("Forget tablets", "$tablets can connect without the code", Icons.Default.Delete) { Pairs.forgetTablets(); tablets = 0 }
+        }
+        Section("Performance", 1) {
+            val total = remember { Engine.totalMemory(c) }
+            var gb by remember { mutableIntStateOf(Prefs.memory) }
+            val most = Engine.mostMemory(total)
+            Amount(
+                "Memory for Linux", if (gb == 0) "Automatic: %.1f GB".format(Engine.autoMemory(total) / 1024f) else "${minOf(gb, most)} GB",
+                "From the next start of a system. If Android closes Saltioid or other apps, use less.", Pics.Memory,
+                if (gb == 0) 1 else minOf(gb, most), 1..most, { gb = if (it < 2) 0 else it }, // the leftmost place is automatic
+            ) { Prefs.memory = gb }
+            val all = Engine.allCores()
+            var cores by remember { mutableIntStateOf(Prefs.cores.let { if (it == 0) all else minOf(it, all) }) }
+            if (all > 1) Amount(
+                "Processor cores for Linux", if (cores == all) "All $all" else "$cores of $all", "From the next start of a system. Fewer keep the phone cooler.", Pics.Bolt,
+                cores, 1..all, { cores = it },
+            ) { Prefs.cores = if (cores == all) 0 else cores }
+            var gpu by remember { mutableStateOf(Prefs.keepOnGpu) }
+            Toggle("Keep frames on the GPU", "Faster. From the next start of a system. Turn it off if the picture looks wrong.", Pics.Monitor, gpu) {
+                gpu = it
+                Prefs.keepOnGpu = it
+                if (it) Engine.retryGpu(c)
+            }
+        }
+        Section("Help", 2) {
+            Action("Developer options", "\"Disable child process restrictions\" keeps Android from closing Linux", Icons.Default.Build) {
+                runCatching { c.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+            }
+            var speed by remember { mutableStateOf(Prefs.speed) }
+            Toggle("Show speed", "Small numbers on top of the desktop. If something lags, a screenshot of them says why.", Pics.Bolt, speed) { speed = it; Prefs.speed = it }
+            Action("Copy details", "What Linux and Saltioid said since the last start", Pics.Copy) { c.copyDetails() }
+            val version = remember { runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() }
+            Line("Saltioid ${version.orEmpty()}", "Runs on Chlorioid", Icons.Default.Info)
+        }
     }
 }
-
-/** Material's "folder"; the small icon set does not have it. */
-private val FolderIcon = androidx.compose.ui.graphics.vector.ImageVector.Builder("folder", 24.dp, 24.dp, 24f, 24f).addPath(
-    androidx.compose.ui.graphics.vector.addPathNodes("M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"),
-    fill = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Black),
-).build()
 
 @Composable
 fun SystemsSheet(
@@ -494,7 +611,7 @@ fun SystemsSheet(
     var renamed by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    Column(Modifier.padding(bottom = 24.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), Arrangement.spacedBy(10.dp)) {
         for (s in all) {
             if (s.id == renamed) {
                 fun done() {
@@ -502,42 +619,43 @@ fun SystemsSheet(
                     renamed = null
                 }
                 OutlinedTextField(
-                    name, { name = it.take(40) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    label = { Text("Name") }, singleLine = true,
+                    name, { name = it.take(40) }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true, shape = MaterialTheme.shapes.medium,
                     trailingIcon = { IconButton(::done, enabled = name.isNotBlank()) { Icon(Icons.Default.Check, "Save name") } },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions { if (name.isNotBlank()) done() },
                 )
                 continue
             }
-            ListItem(
-                { Text(s.name) }, Modifier.selectable(s.id == sys.id, role = Role.RadioButton) { onSwitch(s.id) },
-                supportingContent = { Text(if (s.name == distroName(s.distro)) s.user else "${distroName(s.distro)} · ${s.user}") },
-                leadingContent = { RadioButton(s.id == sys.id, null) },
-                trailingContent = {
-                    Row {
-                        IconButton({ openFiles(c, s.id) }, enabled = s.ready) { Icon(FolderIcon, "Files of ${s.name}") }
-                        IconButton({ name = s.name; renamed = s.id }) { Icon(Icons.Default.Edit, "Rename ${s.name}") }
-                        IconButton({ doomed = s }) { Icon(Icons.Default.Delete, "Delete ${s.name}") }
+            val on = s.id == sys.id
+            val col = MaterialTheme.colorScheme
+            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(if (on) col.primaryContainer else col.surfaceContainerHighest), shape = MaterialTheme.shapes.large) {
+                Row(Modifier.selectable(on, role = Role.RadioButton) { onSwitch(s.id) }.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+                    Badge(s.distro, 48.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(s.name, style = MaterialTheme.typography.titleMedium)
+                        Text(if (s.name == distroName(s.distro)) s.user else "${distroName(s.distro)} · ${s.user}", style = MaterialTheme.typography.bodyMedium)
                     }
-                },
-            )
+                    IconButton({ openFiles(c, s.id) }, enabled = s.ready) { Icon(Pics.Folder, "Files of ${s.name}") }
+                    IconButton({ name = s.name; renamed = s.id }) { Icon(Icons.Default.Edit, "Rename ${s.name}") }
+                    IconButton({ doomed = s }) { Icon(Icons.Default.Delete, "Delete ${s.name}") }
+                }
+            }
         }
-        ListItem({ Text("Add a system") }, Modifier.clickable(onClick = onAdd), leadingContent = { Icon(Icons.Default.Add, null) })
-        ListItem({ Text("Use this device as another phone's screen") }, Modifier.clickable(onClick = onMirror))
+        BigButton("Add a system", onAdd, icon = Icons.Default.Add)
+        BigButton("Be another phone's screen", onMirror, icon = Pics.Tablet, tonal = true)
     }
     doomed?.let { s ->
         AlertDialog(
-            { doomed = null }, title = { Text("Delete ${s.name}?") }, text = { Text("Its files are deleted too. This cannot be undone.") },
+            { doomed = null }, icon = { Icon(Icons.Default.Delete, null) }, title = { Text("Delete ${s.name}?") }, text = { Text("Its files are deleted too. This cannot be undone.") },
             confirmButton = {
-                TextButton({
+                Button({
                     doomed = null
                     scope.launch {
                         Engine.closeFiles()
                         if (s.id == sys.id) Engine.shutdown()
                         App.systems.delete(s.id)
                     }
-                }) { Text("Delete") }
+                }, colors = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError)) { Text("Delete") }
             },
             dismissButton = { TextButton({ doomed = null }) { Text("Keep") } },
         )
@@ -564,21 +682,28 @@ fun MirrorScreen(onBack: () -> Unit) {
             auto.pick(phones, known)?.let { if (always) connect(it) }
             onPauseOrDispose { }
         }
-        Text("This device becomes the screen. The phone still runs everything.")
-        Text("On the phone, turn on \"Tablet as the screen\" in Settings, then the Tablet switch on the log-in screen. Both need the same Wi-Fi.")
-        OutlinedTextField(code, { code = it.uppercase() }, Modifier.fillMaxWidth(), label = { Text("Code from the phone") },
-            supportingText = { Text("Only the first time") }, singleLine = true)
-        if (phones.isEmpty()) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text("Looking for phones")
+        Text("This device becomes the screen. The phone still runs everything.", style = MaterialTheme.typography.titleMedium)
+        if (phones.isEmpty()) Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
+            Ring(null, Modifier.size(96.dp)) { Icon(Pics.Tablet, null, tint = MaterialTheme.colorScheme.primary) }
+            Column(Modifier.weight(1f)) {
+                Text("Looking for phones", style = MaterialTheme.typography.titleLarge)
+                Text("Both need the same Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        for (p in phones) Button({ connect(p) }, Modifier.fillMaxWidth(), enabled = p.id in known || code.count { it.isLetterOrDigit() } == 8) { Text(p.name) }
-        ListItem(
-            { Text("Always start as a screen") },
-            Modifier.toggleable(always, role = Role.Switch) { always = it; Prefs.mirrorFirst = it },
-            supportingContent = { Text("Saltioid opens here and connects by itself to a phone it knows.") },
-            trailingContent = { Switch(always, null) },
-        )
+        for (p in phones) BigButton(p.name, { connect(p) }, Modifier.appear(0), enabled = p.id in known || code.count { it.isLetterOrDigit() } == 8, icon = Icons.Default.Phone)
+        OutlinedTextField(code, { code = it.uppercase() }, Modifier.fillMaxWidth(), label = { Text("Code from the phone") },
+            supportingText = { Text("Only the first time") }, singleLine = true, shape = MaterialTheme.shapes.medium, leadingIcon = { Icon(Icons.Default.Lock, null) })
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainerHigh), shape = MaterialTheme.shapes.large) {
+            Column(Modifier.padding(20.dp), Arrangement.spacedBy(8.dp)) {
+                Text("On the phone", style = MaterialTheme.typography.titleMedium)
+                Text("1.  Open Settings and turn on \"Tablet as the screen\"")
+                Text("2.  Go back and turn on Tablet")
+                Text("3.  Enter the code it shows here")
+            }
+        }
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainerHigh), shape = MaterialTheme.shapes.large) {
+            Toggle("Always start as a screen", "Saltioid opens here and connects by itself to a phone it knows.", null, always) { always = it; Prefs.mirrorFirst = it }
+        }
     }
 }
 

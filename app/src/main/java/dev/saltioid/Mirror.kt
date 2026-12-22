@@ -1,6 +1,9 @@
 package dev.saltioid
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -21,6 +24,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
@@ -126,7 +130,8 @@ class SecureChannel(input: InputStream, output: OutputStream, private val code: 
         const val SCROLL = 8 // dx, dy
         const val CURSOR = 9 // w, h, hot x, hot y, pixels; nothing: no pointer to draw
         const val WELCOME = 10 // the tablet is let in; a key for next time, if it came with a code
-        const val VERSION = 2
+        const val SOUND = 11 // 48 kHz, stereo, 16 bits little endian; from version 3 on
+        const val VERSION = 3
 
         fun ints(vararg v: Int): ByteArray = ByteBuffer.allocate(v.size * 4).apply { v.forEach(::putInt) }.array()
         fun ints(b: ByteArray): IntArray = IntArray(b.size / 4).also { ByteBuffer.wrap(b).asIntBuffer().get(it) }
@@ -326,6 +331,71 @@ class QuickWifi(c: Context) {
     fun release() = locks.forEach { l -> runCatching { l.release() } }
 }
 
+/**
+ * A little sound in stock, as Wi-Fi delivers in bursts: play starts with [start]
+ * pieces of 10 ms, and with more than [most] the oldest go, or it would lag behind
+ * the picture for good.
+ */
+class SoundStock(private val start: Int = 3, private val most: Int = 9) {
+    private val q = ArrayDeque<ByteArray>()
+    private var flowing = false
+
+    @Synchronized
+    fun put(b: ByteArray) {
+        q.addLast(b)
+        if (q.size > most) while (q.size > start) q.removeFirst()
+        (this as Object).notifyAll()
+    }
+
+    /** null: nothing came for a while. */
+    @Synchronized
+    fun take(waitMs: Long = 500): ByteArray? {
+        val end = System.nanoTime() + waitMs * 1_000_000
+        if (q.isEmpty()) flowing = false
+        while (q.size < if (flowing) 1 else start) {
+            val left = (end - System.nanoTime()) / 1_000_000
+            if (left <= 0) return q.removeFirstOrNull().also { flowing = false }
+            (this as Object).wait(left)
+        }
+        flowing = true
+        return q.removeFirst()
+    }
+}
+
+/** The tablet's speaker. */
+private class Speaker {
+    private val stock = SoundStock()
+    @Volatile private var open = true
+    private val player = thread(name = "mirror-sound") {
+        runCatching {
+            val format = AudioFormat.Builder().setSampleRate(48_000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                .setAudioFormat(format).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                .setBufferSizeInBytes(AudioTrack.getMinBufferSize(48_000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)).build()
+            var playing = false
+            while (open) {
+                val b = stock.take()
+                if (b == null) {
+                    if (playing) track.pause()
+                    playing = false
+                    continue
+                }
+                if (!playing) track.play()
+                playing = true
+                track.write(b, 0, b.size)
+            }
+            track.release()
+        }.onFailure { Engine.log("mirror: no sound ($it)") }
+    }
+
+    fun play(b: ByteArray) = stock.put(b)
+    fun close() {
+        open = false
+        player.interrupt()
+    }
+}
+
 /** On the phone: lends the guest's display to one tablet, which becomes the screen. */
 object MirrorHost {
     val code = MutableStateFlow<String?>(null)
@@ -416,7 +486,7 @@ object MirrorHost {
             } ?: continue
             val wifi = QuickWifi(app)
             try {
-                show(sock, ch, enc, size.first, size.second, mmw, mmh, new, h265, wifi.band)
+                show(sock, ch, enc, size.first, size.second, mmw, mmh, new, h265, wifi.band, new && hello[4] >= 3)
             } finally {
                 wifi.release()
                 live = null
@@ -455,10 +525,13 @@ object MirrorHost {
     private fun bitRate(w: Int, h: Int, h265: Boolean) = (w * h * if (h265) 4 else 6).coerceIn(6_000_000, 40_000_000)
 
     /** Sends the pointer's picture; not on the caller's thread, which draws Linux. */
+    @Volatile private var sendSound: ((ByteArray) -> Unit)? = null
+    fun sound(pcm: ByteArray) { sendSound?.invoke(pcm) }
+
     @Volatile private var sendCursor: (() -> Unit)? = null
     fun cursorChanged() { sendCursor?.invoke() }
 
-    private fun show(sock: Socket, ch: SecureChannel, enc: MediaCodec, w: Int, h: Int, mmw: Int, mmh: Int, new: Boolean, h265: Boolean, band: String) {
+    private fun show(sock: Socket, ch: SecureChannel, enc: MediaCodec, w: Int, h: Int, mmw: Int, mmh: Int, new: Boolean, h265: Boolean, band: String, sound: Boolean) {
         val times = Timing()
         val pace = if (!new) null else Pace(bitRate(w, h, h265), hold = Native::hold) { b ->
             runCatching { enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, b) }) }
@@ -477,6 +550,18 @@ object MirrorHost {
                 runCatching { cursors.execute { runCatching { ch.send(SecureChannel.CURSOR, Native.cursor()?.let { SecureChannel.ints(*it) } ?: ByteArray(0)) } } }
             }
             cursorChanged()
+        }
+        val sounds = Executors.newSingleThreadExecutor()
+        if (sound) {
+            val waiting = AtomicInteger()
+            sendSound = { b ->
+                // The card must not wait for the Wi-Fi; what cannot leave now is too late anyway
+                if (waiting.get() < 10) runCatching {
+                    waiting.incrementAndGet()
+                    sounds.execute { waiting.decrementAndGet(); runCatching { ch.send(SecureChannel.SOUND, b) } }
+                }
+            }
+            Native.soundAway(true)
         }
         thread(name = "mirror-video") {
             runCatching {
@@ -517,6 +602,9 @@ object MirrorHost {
         timing.value = ""
         sendCursor = null
         cursors.shutdownNow()
+        if (sound) Native.soundAway(false)
+        sendSound = null
+        sounds.shutdownNow()
         input.letGo()
         Native.bare(false)
         Native.hold(false)
@@ -547,6 +635,7 @@ class MirrorClient(
         val key = Pairs.phone(phone)
         var dec: MediaCodec? = null
         var show: Thread? = null
+        var speaker: Speaker? = null
         val r = runCatching {
             sock.tcpNoDelay = true
             sock.connect(java.net.InetSocketAddress(address, port), 8000)
@@ -577,6 +666,8 @@ class MirrorClient(
                     val config = ByteBuffer.wrap(b).int and MediaCodec.BUFFER_FLAG_CODEC_CONFIG
                     d.queueInputBuffer(i, 0, b.size - 4, System.nanoTime() / 1000, config)
                     if (config == 0) post(SecureChannel.ACK, decodeUs)
+                } else if (t == SecureChannel.SOUND) {
+                    (speaker ?: Speaker().also { speaker = it }).play(b)
                 } else if (t == SecureChannel.CURSOR) {
                     onCursor(if (b.isEmpty()) null else SecureChannel.ints(b))
                 }
@@ -584,6 +675,7 @@ class MirrorClient(
         }
         ch = null
         done = true
+        speaker?.close()
         show?.join()
         runCatching { dec?.stop() }
         dec?.release()

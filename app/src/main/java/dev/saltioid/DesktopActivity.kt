@@ -144,6 +144,15 @@ object Outside {
     fun isMonitor(d: Display) = d.deviceProductInfo != null && !isBuiltIn(d)
 }
 
+@Composable
+fun Opening(name: String, distro: String) = M3Surface(Modifier.fillMaxSize()) {
+    Column(Modifier.padding(32.dp), Arrangement.spacedBy(20.dp, androidx.compose.ui.Alignment.CenterVertically), androidx.compose.ui.Alignment.CenterHorizontally) {
+        Badge(distro, 144.dp, busy = true)
+        Text("Opening $name", style = MaterialTheme.typography.headlineMedium)
+        Text("The first time can take a minute or two.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 /** Linux, fullscreen: here, or on a monitor or tablet with this screen as its touchpad. */
 class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
     private lateinit var root: FrameLayout
@@ -158,6 +167,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         root = FrameLayout(this)
         setContentView(root)
         goFullscreen()
+        if (savedInstanceState == null) waitForPicture()
         displays.registerDisplayListener(this, null)
         lifecycleScope.launch { Outside.wanted.collect { arrange() } }
         lifecycleScope.launch { MirrorHost.client.collect { arrange() } }
@@ -173,8 +183,15 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
             var n = 0
             while (true) { // logged out, or the desktop crashed
                 delay(3000)
-                if (drawn == null && ++n < 40) drawn = Engine.request("RENDERER")?.also { Engine.log("Linux draws with: $it") }
+                if (drawn == null && ++n < 40) drawn = Engine.request("RENDERER")?.also { Engine.renderer = it; Engine.log("Linux draws with: $it") }
                 if (Engine.request("STATUS") in listOf("inactive", "failed")) finish()
+            }
+        }
+        if (Prefs.speed) lifecycleScope.launch {
+            Native.speed(true)
+            while (true) {
+                delay(500)
+                numbers?.text = "${Engine.renderer.ifEmpty { "?" }}\n${Engine.speed.replace("; ", "\n")}"
             }
         }
         lifecycleScope.launch { Engine.state.collect { if (it is State.Off || it is State.Failed) finish() } }
@@ -183,6 +200,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
     override fun onDestroy() {
         displays.unregisterDisplayListener(this)
         monitor?.dismiss()
+        if (Prefs.speed) Native.speed(false)
         super.onDestroy()
     }
 
@@ -203,9 +221,39 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         if (away == elsewhere) return
         elsewhere = away
         root.removeAllViews()
+        curtain = null
         deck = null
         root.addView(if (away) touchpad() else phone())
         fold()
+        if (Prefs.speed && !away) numbers = android.widget.TextView(this).apply {
+            textSize = 11f
+            setTextColor(android.graphics.Color.WHITE)
+            setShadowLayer(4f, 0f, 0f, android.graphics.Color.BLACK)
+            setPadding(24, 120, 24, 0)
+            root.addView(this, FrameLayout.LayoutParams(-1, -2))
+        }
+        if (waiting && !away) curtain = curtain().also { root.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+    }
+
+    /** Something to look at until the desktop has drawn, which can take a minute the first time. */
+    private var waiting = false
+    private var curtain: View? = null
+    private var numbers: android.widget.TextView? = null
+
+    private fun waitForPicture() {
+        val before = intent.getLongExtra("frames", -1)
+        if (before < 0) return // opened again: it is there
+        waiting = true
+        lifecycleScope.launch {
+            // The first frame or two are often only black
+            while (Native.frames() < before + 3) delay(100)
+            waiting = false
+            curtain?.animate()?.alpha(0f)?.setDuration(350)?.withEndAction { curtain?.let(root::removeView); curtain = null }
+        }
+    }
+
+    private fun curtain() = ComposeView(this).apply {
+        setContent { SaltioidTheme { Opening(intent.getStringExtra("name").orEmpty(), intent.getStringExtra("distro").orEmpty()) } }
     }
 
     /** Linux takes the part above the hinge as its whole screen, or all of it. */

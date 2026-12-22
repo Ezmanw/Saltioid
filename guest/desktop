@@ -1,0 +1,31 @@
+#!/bin/sh
+# The desktop's session on systems without systemd (with it, the agent makes a unit):
+#   desktop start <user> <session> <desktop names> | stop | active
+run=/run/saltioid log=/var/log/saltioid-desktop.log
+active() { p=$(cat $run/pid 2>/dev/null) && [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+case $1 in
+active)
+	active ;;
+stop)
+	active || exit 0
+	kill -TERM -- "-$p"
+	for i in 1 2 3 4 5 6 7 8; do active || break; sleep 1; done
+	kill -KILL -- "-$p" 2>/dev/null
+	rm -f $run/pid ;;
+start)
+	mkdir -p $run
+	uid=$(id -u "$2") || exit 1
+	# elogind opens a session on seat0 when PAM asks it to; without elogind, seatd or root's word do
+	export XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_SESSION_DESKTOP="$3" \
+		XDG_CURRENT_DESKTOP="$4" DESKTOP_SESSION="$3" GMOBILE_DT_COMPATIBLES=saltioid \
+		G_RESOURCE_OVERLAYS=/org/gnome/gmobile/devices=$run/panel:/mobi/phosh/gmobile/devices=$run/panel
+	if ! ls /etc/pam.d/runuser >/dev/null 2>&1 || ! grep -qs elogind /etc/pam.d/runuser; then
+		mkdir -p "/run/user/$uid" && chown "$uid" "/run/user/$uid" && chmod 700 "/run/user/$uid"
+		export XDG_RUNTIME_DIR="/run/user/$uid"
+	fi
+	[ -d /sys/fs/cgroup/elogind ] || [ -e /sys/fs/cgroup/cgroup.procs ] || mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
+	: > $log; chown "$uid" $log
+	cd "$(getent passwd "$2" | cut -d: -f6)" || cd /
+	setsid runuser "$2" -c "exec /usr/lib/saltioid/session '$3'" < /dev/null > $log 2>&1 &
+	echo $! > $run/pid ;;
+esac

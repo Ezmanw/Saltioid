@@ -19,18 +19,44 @@ val DESKTOPS = listOf(
     Desktop("terminal", "Custom", "Just a terminal: install your own"),
 )
 
-data class Distro(val id: String, val name: String, val about: String, val desktops: List<String>? = null) {
+/** [fresh]: its packages are checked, but few people have tried it here. */
+data class Distro(val id: String, val name: String, val about: String, val desktops: List<String>? = null, val group: String = POPULAR, val hue: Float = 265f, val fresh: Boolean = true) {
     val choices get() = DESKTOPS.filter { desktops == null || it.id in desktops }
 }
 
+const val POPULAR = "Popular"
+private const val DEBIANS = "Debian, Ubuntu and relatives"
+private const val ROLLING = "Independent"
+private const val SERVERS = "Long support, made for work"
+private val NO_PHOSH = DESKTOPS.map { it.id } - "phosh"
+private val EL = listOf("gnome", "plasma", "plasma-mobile", "terminal")
+
 /** The packages behind each are in guest/install.sh; test/packages.sh checks them. */
 val DISTROS = listOf(
-    Distro("debian", "Debian 13", "Steady, runs everything"),
-    Distro("holo", "Arch Linux (Holo Core)", "Valve's ARM64 port of Arch, an early preview", listOf("plasma", "terminal")),
-    Distro("archarm", "Arch Linux ARM", "The community's port, with every desktop"),
-    Distro("fedora", "Fedora 44", "New and polished"),
-    Distro("ubuntu", "Ubuntu 26.04", "Familiar"),
-    Distro("kali", "Kali", "Security tools"),
+    Distro("debian", "Debian 13", "Steady, runs everything", hue = 340f, fresh = false),
+    Distro("holo", "Arch Linux (Holo Core)", "Valve's ARM64 port of Arch, an early preview", listOf("plasma", "terminal"), hue = 225f, fresh = false),
+    Distro("archarm", "Arch Linux ARM", "The community's port, with every desktop", hue = 200f, fresh = false),
+    Distro("fedora", "Fedora 44", "New and polished", hue = 218f, fresh = false),
+    Distro("ubuntu", "Ubuntu 26.04", "Familiar", hue = 18f, fresh = false),
+    Distro("tumbleweed", "openSUSE Tumbleweed", "Always the newest, well tested", NO_PHOSH, hue = 95f),
+    Distro("alpine", "Alpine 3.25", "Tiny and quick to start", hue = 205f),
+    Distro("kali", "Kali", "Security tools", group = DEBIANS, hue = 212f, fresh = false),
+    Distro("debian-testing", "Debian 14 (testing)", "The next Debian, still changing", group = DEBIANS, hue = 330f),
+    Distro("debian-12", "Debian 12", "The one before, steady as a rock", DESKTOPS.map { it.id } - "xfce" - "sway", DEBIANS, 350f),
+    Distro("ubuntu-new", "Ubuntu 26.10", "The newest Ubuntu", group = DEBIANS, hue = 28f),
+    Distro("ubuntu-24", "Ubuntu 24.04", "Long support", NO_PHOSH, DEBIANS, 12f),
+    Distro("devuan", "Devuan 6", "Debian without systemd", group = DEBIANS, hue = 275f),
+    Distro("fedora-45", "Fedora 45", "The newest Fedora", group = ROLLING, hue = 228f),
+    Distro("void", "Void", "Independent, quick, without systemd", listOf("gnome", "plasma", "xfce", "sway", "terminal"), ROLLING, 145f),
+    Distro("alpine-edge", "Alpine Edge", "Alpine's newest packages", group = ROLLING, hue = 190f),
+    Distro("gentoo", "Gentoo", "Built from source, by you", listOf("terminal"), ROLLING, 255f),
+    Distro("alt", "ALT Sisyphus", "RPM packages with apt", listOf("terminal"), ROLLING, 48f),
+    Distro("leap", "openSUSE Leap 16.1", "Steady openSUSE", NO_PHOSH, SERVERS, 120f),
+    Distro("alma", "AlmaLinux 10", "Works like Red Hat's", EL, SERVERS, 215f),
+    Distro("rocky", "Rocky Linux 10", "Works like Red Hat's", EL, SERVERS, 160f),
+    Distro("centos", "CentOS Stream 10", "What the next Red Hat will be", EL, SERVERS, 300f),
+    Distro("oracle", "Oracle Linux 10", "Works like Red Hat's", EL, SERVERS, 5f),
+    Distro("openeuler", "openEuler 24.03", "From China, for servers", listOf("terminal"), SERVERS, 235f),
 )
 
 fun distroName(id: String) = DISTROS.find { it.id == id }?.name ?: id

@@ -119,7 +119,7 @@ class FilesProvider : DocumentsProvider() {
     override fun queryRoots(projection: Array<String>?) = MatrixCursor(projection ?: arrayOf(
         Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY, Root.COLUMN_ICON, Root.COLUMN_FLAGS)).apply {
         newRow().add(Root.COLUMN_ROOT_ID, "systems").add(Root.COLUMN_DOCUMENT_ID, ROOT).add(Root.COLUMN_TITLE, "Saltioid")
-            .add(Root.COLUMN_SUMMARY, "Linux files").add(Root.COLUMN_ICON, R.drawable.icon)
+            .add(Root.COLUMN_SUMMARY, "Linux files").add(Root.COLUMN_ICON, R.mipmap.icon)
             .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD)
     }
 

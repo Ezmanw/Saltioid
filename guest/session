@@ -8,8 +8,11 @@ for d in /usr/share/wayland-sessions /usr/local/share/wayland-sessions; do
 	# A desktop needs a message bus of its own user; systemd normally gives it
 	[ -n "$DBUS_SESSION_BUS_ADDRESS" ] || [ ! -S "$XDG_RUNTIME_DIR/bus" ] ||
 		export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+	if [ ! -d /run/systemd/system ]; then	# sound too
+		set -- sh -c 'for s in pipewire wireplumber pipewire-pulse; do command -v $s >/dev/null && $s & sleep 0.3; done; exec "$@"' sh "$@"
+	fi
 	if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
-		exec dbus-run-session "$@"
+		exec dbus-run-session -- "$@"
 	fi
 	exec "$@"
 done

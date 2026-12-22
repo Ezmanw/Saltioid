@@ -36,6 +36,7 @@
 #include "files.h"
 
 #define UNIT "saltioid-session.service"
+#define DESKTOP "/usr/lib/saltioid/desktop"
 #define PANEL "/run/saltioid/panel"
 #define UNIT_PATH "/run/systemd/system/" UNIT
 
@@ -191,6 +192,34 @@ static int sessions(struct session *list, int max)
 	return n;
 }
 
+static bool systemd(void) { return !access("/run/systemd/system", F_OK); }
+
+static bool active(void)
+{
+	return !run(systemd() ? (char *[]){ "systemctl", "-q", "is-active", UNIT, NULL }
+		: (char *[]){ DESKTOP, "active", NULL }, NULL, 0);
+}
+
+static void stop(void)
+{
+	run(systemd() ? (char *[]){ "systemctl", "stop", UNIT, NULL } : (char *[]){ DESKTOP, "stop", NULL }, NULL, 0);
+}
+
+static void started(int fd)
+{
+	char why[200] = "";
+
+	sleep(2);
+	if (active()) {
+		say(fd, "OK\n");
+		return;
+	}
+	run(systemd() ? (char *[]){ "sh", "-c", "journalctl -b -o cat -n 30 -u " UNIT
+		" | grep -v '^saltioid-session\\|^pam_unix\\|^St[ao]' | tail -n 1", NULL }
+		: (char *[]){ "tail", "-n", "1", "/var/log/saltioid-desktop.log", NULL }, why, sizeof(why));
+	say(fd, "ERR The desktop stopped. %s\n", why);
+}
+
 static void login(int fd, const char *user, const char *pass, const char *id)
 {
 	static struct session list[64];
@@ -212,8 +241,14 @@ static void login(int fd, const char *user, const char *pass, const char *id)
 		say(fd, "ERR A missing part could not be downloaded\n");
 		return;
 	}
-	run((char *[]){ "systemctl", "stop", UNIT, NULL }, NULL, 0);
-	mkdir("/run/systemd/system", 0755);
+	stop();
+	if (!systemd()) {
+		if (run((char *[]){ DESKTOP, "start", (char *)user, (char *)id, list[i].desktop[0] ? list[i].desktop : (char *)id, NULL }, NULL, 0))
+			say(fd, "ERR The desktop did not start\n");
+		else
+			started(fd);
+		return;
+	}
 	f = fopen(UNIT_PATH, "we");
 	if (!f) {
 		say(fd, "ERR %s\n", strerror(errno));
@@ -237,13 +272,8 @@ static void login(int fd, const char *user, const char *pass, const char *id)
 	run((char *[]){ "systemctl", "daemon-reload", NULL }, NULL, 0);
 	if (run((char *[]){ "systemctl", "start", UNIT, NULL }, why, sizeof(why)))
 		say(fd, "ERR The desktop did not start\n");
-	else if (sleep(2), run((char *[]){ "systemctl", "-q", "is-active", UNIT, NULL }, NULL, 0)) {
-		why[0] = 0;
-		run((char *[]){ "sh", "-c", "journalctl -b -o cat -n 30 -u " UNIT
-			" | grep -v '^saltioid-session\\|^pam_unix\\|^St[ao]' | tail -n 1", NULL }, why, sizeof(why));
-		say(fd, "ERR The desktop stopped. %s\n", why);
-	} else
-		say(fd, "OK\n");
+	else
+		started(fd);
 }
 
 /*
@@ -304,7 +334,7 @@ static const char *only_files;	/* the root of a system that is not running */
 
 static void control(int fd)
 {
-	char b[2048], *l[4] = { "", "", "", "" }, *save = NULL, *t, st[80] = "";
+	char b[2048], *l[4] = { "", "", "", "" }, *save = NULL, *t, st[160] = "";
 	size_t n = 0;
 	ssize_t r;
 	int i = 0;
@@ -332,19 +362,20 @@ static void control(int fd)
 		for (i = 0; i < (int)n; i++)
 			say(fd, "%s\t%s\n", list[i].id, list[i].name[0] ? list[i].name : list[i].id);
 	} else if (!strcmp(l[0], "STATUS")) {
-		run((char *[]){ "systemctl", "is-active", UNIT, NULL }, st, sizeof(st));
-		say(fd, "%s\n", st);
-	} else if (!strcmp(l[0], "RENDERER")) {	/* as wlroots says; empty for other desktops */
-		run((char *[]){ "sh", "-c", "journalctl -b -o cat | sed -n 's/.*GL renderer: //p' | tail -n 1", NULL }, st, sizeof(st));
+		say(fd, active() ? "active\n" : "inactive\n");
+	} else if (!strcmp(l[0], "RENDERER")) {	/* as wlroots or KWin says; empty for other desktops */
+		run((char *[]){ "/usr/lib/saltioid/renderer", NULL }, st, sizeof(st));
 		say(fd, "%s\n", st);
 	} else if (!strcmp(l[0], "LOGIN")) {
 		login(fd, l[1], l[2], l[3]);
 	} else if (!strcmp(l[0], "LOGOUT")) {
-		run((char *[]){ "systemctl", "stop", UNIT, NULL }, NULL, 0);
+		stop();
 		say(fd, "OK\n");
 	} else if (!strcmp(l[0], "POWEROFF")) {
 		say(fd, "OK\n");
-		run((char *[]){ "systemctl", "poweroff", NULL }, NULL, 0);
+		if (!systemd())
+			stop();
+		run(systemd() ? (char *[]){ "systemctl", "poweroff", NULL } : (char *[]){ "poweroff", NULL }, NULL, 0);
 	} else {
 		say(fd, "ERR Unknown request\n");
 	}

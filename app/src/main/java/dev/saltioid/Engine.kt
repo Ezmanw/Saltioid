@@ -65,7 +65,22 @@ object Engine {
     // The kernel mentions every finished program's process; that is not news
     private val noise = Regex("host child \\d+ killed by signal 9")
 
+    /** What Linux does while it starts, as systemd says it. */
+    val doing = MutableStateFlow("")
+    /** What the desktop draws with, and the last word on how fast. */
+    @Volatile var renderer = ""
+    @Volatile var speed = ""
+    @Volatile var startedAt = 0L
+        private set
+    private val news = Regex("(?:Started|Finished|Reached target|Mounted|Starting) (.{3,80})")
+    private val colours = Regex("\u001b?\\[[0-9;]*[A-Za-z]")
+
+    /** "Started avahi-daemon.service - Avahi mDNS/DNS-SD Stack." is "Avahi mDNS/DNS-SD Stack" */
+    fun newsIn(line: String) = news.find(colours.replace(line, ""))?.groupValues?.get(1)?.substringAfter(" - ")?.trim(' ', '.', '\u2026')
+
     fun log(line: String) {
+        if (line.startsWith("screen: ")) speed = line.removePrefix("screen: ")
+        if (state.value is State.Starting) newsIn(line)?.let { doing.value = it }
         if (line.isNotBlank() && !noise.containsMatchIn(line)) logs.update { (it + line).takeLast(400) }
     }
 
@@ -91,6 +106,7 @@ object Engine {
             args += "virtio_uml.device=$run/gpu:16"
             args += "virtio_gpu.panel=1" // built in, or Phosh ignores the camera cutout
             for (d in listOf("touch", "kbd", "mouse", "pointer")) args += "virtio_uml.device=$run/$d:18"
+            args += "virtio_uml.device=$run/snd:25"
             args += "virtio_uml.device=$run/vsock:19"
         }
         return ProcessBuilder(args).redirectErrorStream(true).directory(run).apply {
@@ -122,7 +138,7 @@ object Engine {
 
     /** Device threads that wait for a kernel that never came would block the next start. */
     private fun unstick(c: Context) {
-        for (n in listOf("gpu", "touch", "kbd", "mouse", "pointer", "vsock", "net")) runCatching {
+        for (n in listOf("gpu", "touch", "kbd", "mouse", "pointer", "vsock", "net", "snd")) runCatching {
             LocalSocket().use { it.connect(LocalSocketAddress("${runDir(c)}/$n", LocalSocketAddress.Namespace.FILESYSTEM)) }
         }
     }
@@ -216,6 +232,10 @@ object Engine {
 
     private suspend fun run(c: Context, id: String, mode: Mode) {
         logs.value = emptyList()
+        doing.value = ""
+        renderer = ""
+        speed = ""
+        startedAt = System.nanoTime()
         state.value = State.Starting(id)
         EngineService.start(c)
         Native.keepOnGpu(Prefs.keepOnGpu)
@@ -246,7 +266,9 @@ object Engine {
     private suspend fun waitForAgent(id: String, p: Process) {
         while (p.isAlive) {
             if (request("PING") == "OK") {
-                state.value = State.Ready(id, sessions())
+                val s = sessions()
+                Prefs.startTime(id, ((System.nanoTime() - startedAt) / 1_000_000).toInt())
+                state.value = State.Ready(id, s)
                 return
             }
             delay(700)

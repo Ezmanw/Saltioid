@@ -11,13 +11,15 @@
 #include "input_core.h"
 #include "net_core.h"
 #include "screen.h"
+#include "sound.h"
+#include "gpu_present.h"
 #include "vsock_core.h"
 
 #define F(ret, name) JNIEXPORT ret JNICALL Java_dev_saltioid_Native_##name
 
 static JavaVM *jvm;
 static jclass cls;
-static jmethodID on_log, on_cursor;
+static jmethodID on_log, on_cursor, on_sound;
 static int listen_fd = -1;
 static uint32_t width, height;
 
@@ -55,6 +57,28 @@ static void cursor_changed(void)
 		(*jvm)->DetachCurrentThread(jvm);
 }
 
+/* For the tablet; on the sound card's thread, which stays attached until it ends */
+static void sound_away(const int16_t *s, int frames)
+{
+	JNIEnv *env;
+	bool attached = false;
+	jbyteArray b;
+
+	if ((*jvm)->GetEnv(jvm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+		if ((*jvm)->AttachCurrentThread(jvm, &env, NULL) != JNI_OK)
+			return;
+		attached = true;
+	}
+	b = (*env)->NewByteArray(env, frames * 4);
+	if (b) {
+		(*env)->SetByteArrayRegion(env, b, 0, frames * 4, (const jbyte *)s);
+		(*env)->CallStaticVoidMethod(env, cls, on_sound, b);
+		(*env)->DeleteLocalRef(env, b);
+	}
+	if (attached)
+		(*jvm)->DetachCurrentThread(jvm);
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
 	JNIEnv *env;
@@ -65,6 +89,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 	cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/saltioid/Native"));
 	on_log = (*env)->GetStaticMethodID(env, cls, "onLog", "(Ljava/lang/String;)V");
 	on_cursor = (*env)->GetStaticMethodID(env, cls, "onCursor", "()V");
+	on_sound = (*env)->GetStaticMethodID(env, cls, "onSound", "([B)V");
 	screen_init(say, cursor_changed);
 	return JNI_VERSION_1_6;
 }
@@ -110,6 +135,8 @@ F(jint, start)(JNIEnv *env, jclass c, jstring dir, jboolean display, jint w, jin
 		if (!r)
 			r = vsock_start(AT("vsock"), say);
 		if (!r)
+			r = sound_start(AT("snd"), say, sound_away);
+		if (!r)
 			r = pthread_create(&gpu, NULL, serve, NULL) ? -EAGAIN : 0;
 		running = !r;
 	}
@@ -138,6 +165,8 @@ F(void, setSurface)(JNIEnv *env, jclass c, jint out, jobject surface)
 
 F(void, setSize)(JNIEnv *env, jclass c, jint w, jint h, jint mmw, jint mmh) { gpu_set_size(w, h, mmw, mmh); }
 F(void, keepOnGpu)(JNIEnv *env, jclass c, jboolean on) { gpu_allow_share(on); }
+F(void, speed)(JNIEnv *env, jclass c, jboolean on) { present_often(on); }
+F(void, soundAway)(JNIEnv *env, jclass c, jboolean on) { sound_elsewhere(on); }
 F(void, touch)(JNIEnv *env, jclass c, jint slot, jint x, jint y, jint action) { input_touch(slot, x, y, action); }
 F(void, key)(JNIEnv *env, jclass c, jint code, jboolean down) { input_key(code, down); }
 F(void, mouse)(JNIEnv *env, jclass c, jint dx, jint dy)

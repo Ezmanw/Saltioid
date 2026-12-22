@@ -67,17 +67,18 @@ class AppTest {
         ui.setContent { SaltioidTheme { AccountScreen({}) { u, p, g -> done = Triple(u, p, g) } } }
         ui.onNodeWithText("Password").performTextInput("secret")
         ui.onNodeWithText("Password again").performTextInput("secre")
-        ui.onNodeWithText("Install").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithText("Install").assertIsNotEnabled()
         ui.onNodeWithText("Password again").performTextInput("t")
         shot("account")
-        ui.onNodeWithText("Install").performScrollTo().assertIsEnabled().performClick()
+        ui.onNodeWithText("Install").assertIsEnabled().performClick()
         assertEquals("user", done?.first)
         assertEquals(32, done?.third)
     }
 
     @Test fun installing() {
         ui.setContent { SaltioidTheme { InstallScreen(State.Installing("a", 42, "Setting up phosh")) } }
-        ui.onNodeWithText("42% · Setting up phosh").assertIsDisplayed()
+        ui.onNodeWithText("42%").assertIsDisplayed()
+        ui.onNodeWithText("Setting up phosh").assertIsDisplayed()
         shot("installing")
     }
 
@@ -521,5 +522,47 @@ class AppTest {
         ui.runOnIdle { assertTrue(!Prefs.keepOnGpu && tried.exists()) }
         ui.onNodeWithText("Keep frames on the GPU").performScrollTo().performClick()
         ui.runOnIdle { assertTrue("another try", Prefs.keepOnGpu && !tried.exists()) }
+    }
+
+    @Test fun soundStaysCloseToThePicture() {
+        val s = SoundStock(start = 3, most = 9)
+        fun b(i: Int) = byteArrayOf(i.toByte())
+        s.put(b(1)); s.put(b(2))
+        assertEquals("the end of a short sound still plays", 1, s.take(1)!![0].toInt())
+        s.put(b(3)); s.put(b(4))
+        assertEquals(listOf(2, 3, 4), List(3) { s.take(1)!![0].toInt() })
+        assertEquals(null, s.take(1))
+        for (i in 10..19) s.put(b(i)) // Wi-Fi was stuck: ten at once
+        assertEquals("only the newest", listOf(17, 18, 19), List(3) { s.take(1)!![0].toInt() })
+        s.put(b(20)); s.put(b(21))
+        kotlin.concurrent.thread { Thread.sleep(30); s.put(b(22)) }
+        assertEquals("waits for some in stock", 20, s.take(2000)!![0].toInt())
+    }
+
+    @Test fun starting() {
+        assertEquals("Avahi mDNS/DNS-SD Stack", Engine.newsIn("[\u001b[0;32m  OK  \u001b[0m] Started \u001b[0;1;39mavahi-daemon.service\u001b[0m - Avahi mDNS/DNS-SD Stack."))
+        assertEquals(null, Engine.newsIn("[    1.0] virtio-uml.7 id=25"))
+        assertEquals(0.5f, startPart(10f, 20f), 0.001f)
+        assertTrue("never there before it is", startPart(1000f, 20f) < 1f && startPart(25f, 20f) > startPart(18f, 20f))
+        ui.setContent { SaltioidTheme { LoginScreen(sys, listOf(sys, sys.copy(id = "b", name = "Fedora 44", distro = "fedora")), State.Failed("a", "Linux stopped (137)"), {}, {}, {}, {}, tablet = false) } }
+        ui.onNodeWithText("Android closed Linux").assertIsDisplayed()
+        shot("failed")
+    }
+
+    @Test fun moreSystems() {
+        var picked: Distro? = null
+        ui.setContent { SaltioidTheme { WelcomeScreen(false, null, {}, {}) { picked = it } } }
+        val more = DISTROS.filter { it.group != POPULAR }
+        ui.onNodeWithText("Show ${more.size} more").performScrollTo().performClick()
+        shot("more")
+        ui.onNodeWithText(more.last().name).performScrollTo().performClick()
+        assertEquals(more.last(), picked)
+        assertEquals("every system has its own id", DISTROS.size, DISTROS.map { it.id }.toSet().size)
+    }
+
+    @Test fun opening() {
+        ui.setContent { SaltioidTheme { Opening("KDE Plasma", "fedora") } }
+        ui.onNodeWithText("Opening KDE Plasma").assertIsDisplayed()
+        shot("opening")
     }
 }

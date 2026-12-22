@@ -1,0 +1,16 @@
+#!/bin/sh
+# What the running desktop draws with
+if [ -d /run/systemd/system ]; then
+	u=$(systemctl show -P User saltioid-session.service)
+	log() { journalctl -b -o cat -u saltioid-session.service; }
+else
+	u=$(stat -c %U /var/log/saltioid-desktop.log)
+	log() { cat /var/log/saltioid-desktop.log; }
+fi
+r=$(log | sed -n 's/.*GL renderer: //p' | tail -n 1)
+if [ -z "$r" ]; then
+	r=$(timeout 10 runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$(id -u "$u")" \
+		sh -c 'busctl --user call org.kde.KWin /KWin org.kde.KWin supportInformation || dbus-send --print-reply --dest=org.kde.KWin /KWin org.kde.KWin.supportInformation' 2>/dev/null |
+		sed 's/\\n/\n/g' | sed -n 's/^OpenGL renderer string: //p; s/^Compositing Type: QPainter.*/the CPU (KWin without OpenGL)/p' | head -n 1)
+fi
+echo "$r"
