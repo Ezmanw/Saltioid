@@ -19,7 +19,7 @@ holo|archarm) grep -q ^DisableSandbox $r/etc/pacman.conf || sed -i "s/^\[options
 	[ $d = archarm ] || { mkdir -p $r/etc/pacman.d; echo "Server = $h/\$repo/os/\$arch" > $r/etc/pacman.d/mirrorlist; }
 	in_ pacman -Sy >/dev/null 2>&1 ;;
 esac
-for k in terminal phosh gnome plasma plasma-mobile xfce sway; do
+for k in ${ONLY:-terminal phosh gnome plasma plasma-mobile xfce sway}; do
 	pk=$(LIST=1 distro=$d desktop=$k sh /saltioid/install.sh)
 	case $d in
 	debian|ubuntu|kali) o=$(in_ apt-get -s install --no-install-recommends sudo login $pk 2>&1); s=$? ;;

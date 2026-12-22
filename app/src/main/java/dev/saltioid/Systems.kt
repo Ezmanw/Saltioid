@@ -33,6 +33,8 @@ val DISTROS = listOf(
     Distro("kali", "Kali", "Security tools"),
 )
 
+fun distroName(id: String) = DISTROS.find { it.id == id }?.name ?: id
+
 data class LinuxSystem(
     val id: String,
     val name: String,
@@ -56,7 +58,8 @@ class Systems(private val context: Context) {
             runCatching {
                 val j = JSONObject(File(d, "system.json").readText())
                 LinuxSystem(
-                    d.name, j.getString("name"), j.getString("distro"), j.getString("desktop"),
+                    // Up to 0.3 the name ended in the first desktop; a system can have several
+                    d.name, j.getString("name").let { n -> if (DESKTOPS.any { n == "${distroName(j.getString("distro"))} · ${it.name}" }) n.substringBeforeLast(" · ") else n }, j.getString("distro"), j.getString("desktop"),
                     j.getString("user"), j.getBoolean("ready"),
                 )
             }.getOrNull()
@@ -73,10 +76,20 @@ class Systems(private val context: Context) {
 
     /** The disk only takes the room that is used. */
     fun create(distro: Distro, desktop: Desktop, user: String, gb: Int): LinuxSystem {
-        val s = LinuxSystem(UUID.randomUUID().toString().take(8), "${distro.name} · ${desktop.name}", distro.id, desktop.id, user, false)
+        val s = LinuxSystem(UUID.randomUUID().toString().take(8), freeName(distro.name), distro.id, desktop.id, user, false)
         save(s)
         RandomAccessFile(disk(s.id), "rw").use { it.setLength(gb.toLong() shl 30) }
         return s
+    }
+
+    private fun freeName(base: String): String {
+        val taken = list.value.map { it.name }
+        return if (base !in taken) base else generateSequence(2) { it + 1 }.map { "$base ($it)" }.first { it !in taken }
+    }
+
+    fun rename(id: String, name: String) {
+        val n = name.trim().ifEmpty { return }
+        list.value.find { it.id == id }?.let { save(it.copy(name = n)) }
     }
 
     fun markReady(id: String) = list.value.find { it.id == id }?.let { save(it.copy(ready = true)) }

@@ -346,9 +346,15 @@ static void terminal(int fd)
 		if (p[1].revents) {
 			ssize_t r = read(m, buf, sizeof(buf));
 
+			/* login(1) hangs the terminal up and opens it again */
+			if (r < 0 && errno == EIO && !waitpid(pid, NULL, WNOHANG)) {
+				usleep(20000);
+				goto input;
+			}
 			if (r <= 0 || !write_all(fd, buf, r))
 				break;
 		}
+input:
 		if (p[0].revents) {
 			uint8_t h[3];
 			unsigned n;

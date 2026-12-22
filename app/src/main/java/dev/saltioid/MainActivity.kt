@@ -33,7 +33,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -381,16 +383,42 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
 }
 
 @Composable
-private fun SystemsSheet(sys: LinuxSystem, all: List<LinuxSystem>, onSwitch: (String) -> Unit, onAdd: () -> Unit, onMirror: () -> Unit) {
+fun SystemsSheet(
+    sys: LinuxSystem, all: List<LinuxSystem>, onSwitch: (String) -> Unit, onAdd: () -> Unit, onMirror: () -> Unit,
+    onRename: (String, String) -> Unit = { id, name -> App.systems.rename(id, name) },
+) {
     var doomed by remember { mutableStateOf<LinuxSystem?>(null) }
+    var renamed by remember { mutableStateOf<String?>(null) }
+    var name by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Column(Modifier.padding(bottom = 24.dp)) {
-        for (s in all) ListItem(
-            { Text(s.name) }, Modifier.selectable(s.id == sys.id, role = Role.RadioButton) { onSwitch(s.id) },
-            supportingContent = { Text(s.user) },
-            leadingContent = { RadioButton(s.id == sys.id, null) },
-            trailingContent = { IconButton({ doomed = s }) { Icon(Icons.Default.Delete, "Delete ${s.name}") } },
-        )
+        for (s in all) {
+            if (s.id == renamed) {
+                fun done() {
+                    onRename(s.id, name)
+                    renamed = null
+                }
+                OutlinedTextField(
+                    name, { name = it.take(40) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    label = { Text("Name") }, singleLine = true,
+                    trailingIcon = { IconButton(::done, enabled = name.isNotBlank()) { Icon(Icons.Default.Check, "Save name") } },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions { if (name.isNotBlank()) done() },
+                )
+                continue
+            }
+            ListItem(
+                { Text(s.name) }, Modifier.selectable(s.id == sys.id, role = Role.RadioButton) { onSwitch(s.id) },
+                supportingContent = { Text(if (s.name == distroName(s.distro)) s.user else "${distroName(s.distro)} · ${s.user}") },
+                leadingContent = { RadioButton(s.id == sys.id, null) },
+                trailingContent = {
+                    Row {
+                        IconButton({ name = s.name; renamed = s.id }) { Icon(Icons.Default.Edit, "Rename ${s.name}") }
+                        IconButton({ doomed = s }) { Icon(Icons.Default.Delete, "Delete ${s.name}") }
+                    }
+                },
+            )
+        }
         ListItem({ Text("Add a system") }, Modifier.clickable(onClick = onAdd), leadingContent = { Icon(Icons.Default.Add, null) })
         ListItem({ Text("Use this device as another phone's screen") }, Modifier.clickable(onClick = onMirror))
     }

@@ -6,6 +6,7 @@ import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,7 +42,7 @@ class AppTest {
         File("build/shots/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
-    private val sys = LinuxSystem("a", "Debian 13 · Phosh", "debian", "phosh", "ethan", true)
+    private val sys = LinuxSystem("a", "Debian 13", "debian", "phosh", "ethan", true)
 
     @Test fun welcome() {
         var picked: Distro? = null
@@ -89,6 +91,29 @@ class AppTest {
         shot("login")
         ui.onNodeWithContentDescription("Systems").performClick()
         ui.onNodeWithText("Add a system").assertExists()
+    }
+
+    @Test fun renaming() {
+        var to = ""
+        ui.setContent { SaltioidTheme { SystemsSheet(sys, listOf(sys), {}, {}, {}) { _, n -> to = n } } }
+        shot("systems")
+        ui.onNodeWithContentDescription("Rename Debian 13").performClick()
+        ui.onNode(hasSetTextAction()).performTextReplacement("Couch")
+        ui.onNodeWithContentDescription("Save name").performClick()
+        assertEquals("Couch", to)
+    }
+
+    @Test fun systemNames() {
+        val c = ui.activity
+        File(c.filesDir, "systems/old").mkdirs()
+        File(c.filesDir, "systems/old/system.json")
+            .writeText("""{"name":"Debian 13 · Phosh","distro":"debian","desktop":"phosh","user":"u","ready":true}""")
+        val s = Systems(c)
+        assertEquals("Debian 13", s.list.value.single().name)
+        s.markReady(s.create(DISTROS[0], DESKTOPS[0], "u", 1).id)
+        s.rename("old", "  Couch ")
+        s.rename("old", " ")
+        assertEquals(setOf("Couch", "Debian 13 (2)"), Systems(c).list.value.map { it.name }.toSet())
     }
 
     @Test fun tabletSwitchWhenEnabled() {
