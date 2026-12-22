@@ -381,7 +381,8 @@ static void *thread(void *unused)
 			continue;
 		}
 		pthread_mutex_unlock(&S.lock);
-		for (int i = 0; ok && S.have && i < SCREEN_OUTS; i++)
+		/* The encoder first: its picture still has a way to go */
+		for (int i = SCREEN_OUTS - 1; ok && S.have && i >= 0; i--)
 			if (i == SCREEN_ENCODER ? encode : dirty || moved)
 				draw(i, i != SCREEN_ENCODER || !bare, cx, cy, cw, ch);
 		if (ok && S.have && S.cur_gpu >= 0) {
@@ -443,6 +444,14 @@ static void set(bool *what, bool on)
 
 void screen_hold(bool on) { set(&S.hold, on); }
 void screen_bare(bool on) { set(&S.bare, on); }
+
+void screen_again(void)
+{
+	pthread_mutex_lock(&S.lock);
+	S.missed = true;
+	pthread_cond_signal(&S.wake);
+	pthread_mutex_unlock(&S.lock);
+}
 
 uint32_t *screen_cursor(uint32_t *w, uint32_t *h, uint32_t *hot_x, uint32_t *hot_y)
 {

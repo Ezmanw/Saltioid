@@ -9,6 +9,8 @@ object Keys {
     const val ALT = 56
     const val BACK = 158
     const val META = 125
+    const val VOLUME_DOWN = 114
+    const val VOLUME_UP = 115
 
     private val letters = "a30b48c46d32e18f33g34h35i23j36k37l38m50n49o24p25q16r19s31t20u22v47w17x45y21z44"
         .let { Regex("([a-z])(\\d+)").findAll(it).associate { m -> m.groupValues[1][0] to m.groupValues[2].toInt() } }

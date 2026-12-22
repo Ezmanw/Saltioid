@@ -31,8 +31,9 @@ private const val SERVERS = "Long support, made for work"
 private val NO_PHOSH = DESKTOPS.map { it.id } - "phosh"
 private val EL = listOf("gnome", "plasma", "plasma-mobile", "terminal")
 
-/** The packages behind each are in guest/install.sh; test/packages.sh checks them. */
+/** The packages behind each are in guest/packages.sh; test/packages.sh checks them. */
 val DISTROS = listOf(
+    Distro(ANDROID, "Android 17", "LineageOS 24: a second, separate phone in this one", emptyList(), hue = 135f),
     Distro("debian", "Debian 13", "Steady, runs everything", hue = 340f, fresh = false),
     Distro("holo", "Arch Linux (Holo Core)", "Valve's ARM64 port of Arch, an early preview", listOf("plasma", "terminal"), hue = 225f, fresh = false),
     Distro("archarm", "Arch Linux ARM", "The community's port, with every desktop", hue = 200f, fresh = false),
@@ -68,6 +69,7 @@ data class LinuxSystem(
     val desktop: String,
     val user: String,
     val ready: Boolean,
+    val root: Boolean = false, // Android with Magisk
 )
 
 class Systems(private val context: Context) {
@@ -87,7 +89,7 @@ class Systems(private val context: Context) {
                 LinuxSystem(
                     // Up to 0.3 the name ended in the first desktop; a system can have several
                     d.name, j.getString("name").let { n -> if (DESKTOPS.any { n == "${distroName(j.getString("distro"))} · ${it.name}" }) n.substringBeforeLast(" · ") else n }, j.getString("distro"), j.getString("desktop"),
-                    j.getString("user"), j.getBoolean("ready"),
+                    j.getString("user"), j.getBoolean("ready"), j.optBoolean("root"),
                 )
             }.getOrNull()
         }
@@ -96,14 +98,14 @@ class Systems(private val context: Context) {
     private fun save(s: LinuxSystem) {
         val d = dir(s.id).apply { mkdirs() }
         val j = JSONObject().put("name", s.name).put("distro", s.distro).put("desktop", s.desktop)
-            .put("user", s.user).put("ready", s.ready)
+            .put("user", s.user).put("ready", s.ready).put("root", s.root)
         File(d, "system.json").writeText(j.toString())
         reload()
     }
 
     /** The disk only takes the room that is used. */
-    fun create(distro: Distro, desktop: Desktop, user: String, gb: Int): LinuxSystem {
-        val s = LinuxSystem(UUID.randomUUID().toString().take(8), freeName(distro.name), distro.id, desktop.id, user, false)
+    fun create(distro: Distro, desktop: String, user: String, gb: Int, root: Boolean = false): LinuxSystem {
+        val s = LinuxSystem(UUID.randomUUID().toString().take(8), freeName(distro.name), distro.id, desktop, user, false, root)
         save(s)
         RandomAccessFile(disk(s.id), "rw").use { it.setLength(gb.toLong() shl 30) }
         return s
@@ -126,6 +128,16 @@ class Systems(private val context: Context) {
         reload()
     }
 
-    /** What an install that was cut short leaves behind. */
-    fun dropUnfinished() = list.value.filter { !it.ready }.forEach { delete(it.id) }
+    /** All Androids share what they start from: with the last one it goes. */
+    fun tidyAndroid(alsoDownload: Boolean = true) {
+        val image = AndroidImage(context)
+        val old = System.currentTimeMillis() - image.dir.lastModified() > 3 * 86_400_000L
+        if (list.value.none { it.distro == ANDROID } && (alsoDownload || old)) image.delete()
+    }
+
+    /** What an install that was cut short leaves behind; a download can go on for some days. */
+    fun dropUnfinished() {
+        list.value.filter { !it.ready }.forEach { delete(it.id) }
+        tidyAndroid(alsoDownload = false)
+    }
 }

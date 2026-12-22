@@ -23,6 +23,10 @@ object Native {
     external fun startFiles(dir: String): Int
     external fun setSurface(out: Int, surface: Surface?)
     external fun setSize(w: Int, h: Int, mmW: Int, mmH: Int)
+    /** How many pictures a second the display can show. */
+    external fun refresh(hz: Int)
+    /** Whether the system may hear the microphone. */
+    external fun microphone(on: Boolean)
     /** Before start: finished frames go to the screen without passing the CPU, if the phone can. */
     external fun keepOnGpu(on: Boolean)
     external fun touch(slot: Int, x: Int, y: Int, action: Int)
@@ -34,6 +38,9 @@ object Native {
 
     /** Holds the encoder's picture back; it then goes on with the newest frame. */
     external fun hold(on: Boolean)
+
+    /** Gives the encoder the last picture once more. */
+    external fun again()
 
     /** Leaves the pointer out of the encoder's picture. */
     external fun bare(on: Boolean)

@@ -130,6 +130,8 @@ F(jint, start)(JNIEnv *env, jclass c, jstring dir, jboolean display, jint w, jin
 			r = input_start(INPUT_KEYBOARD, AT("kbd"), say);
 		if (!r)
 			r = input_start(INPUT_MOUSE, AT("mouse"), say);
+		if (!r)		/* volume, power, back: Android looks for them on this one */
+			r = input_start(INPUT_KEYS, AT("keys"), say);
 		if (!r)
 			r = input_start(INPUT_POINTER, AT("pointer"), say);
 		if (!r)
@@ -164,9 +166,11 @@ F(void, setSurface)(JNIEnv *env, jclass c, jint out, jobject surface)
 }
 
 F(void, setSize)(JNIEnv *env, jclass c, jint w, jint h, jint mmw, jint mmh) { gpu_set_size(w, h, mmw, mmh); }
+F(void, refresh)(JNIEnv *env, jclass c, jint hz) { gpu_set_refresh(hz); }
 F(void, keepOnGpu)(JNIEnv *env, jclass c, jboolean on) { gpu_allow_share(on); }
 F(void, speed)(JNIEnv *env, jclass c, jboolean on) { present_often(on); }
 F(void, soundAway)(JNIEnv *env, jclass c, jboolean on) { sound_elsewhere(on); }
+F(void, microphone)(JNIEnv *env, jclass c, jboolean on) { sound_mic(on); }
 F(void, touch)(JNIEnv *env, jclass c, jint slot, jint x, jint y, jint action) { input_touch(slot, x, y, action); }
 F(void, key)(JNIEnv *env, jclass c, jint code, jboolean down) { input_key(code, down); }
 F(void, mouse)(JNIEnv *env, jclass c, jint dx, jint dy)
@@ -176,6 +180,7 @@ F(void, mouse)(JNIEnv *env, jclass c, jint dx, jint dy)
 }
 F(void, pointer)(JNIEnv *env, jclass c, jint x, jint y, jint buttons) { input_pointer(x, y, buttons); }
 F(void, hold)(JNIEnv *env, jclass c, jboolean on) { screen_hold(on); }
+F(void, again)(JNIEnv *env, jclass c) { screen_again(); }
 F(void, bare)(JNIEnv *env, jclass c, jboolean on) { screen_bare(on); }
 
 /* width, height, hot x, hot y, then the pixels; NULL: none */

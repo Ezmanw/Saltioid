@@ -6,6 +6,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
@@ -64,7 +67,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** In order of depth: going further slides one way, coming back the other. */
-private enum class Page { Home, Install, Distro, Desktop, Account, Mirror, Settings }
+private enum class Page { Home, Install, Distro, Desktop, Android, Account, Mirror, Settings }
 
 @Composable
 fun Root() {
@@ -83,7 +86,7 @@ fun Root() {
     val first = ready.isEmpty()
     BackHandler(page != Page.Home) {
         page = when (page) {
-            Page.Desktop -> if (first) Page.Home else Page.Distro
+            Page.Desktop, Page.Android -> if (first) Page.Home else Page.Distro
             Page.Account -> Page.Desktop
             else -> Page.Home
         }
@@ -106,25 +109,36 @@ fun Root() {
         (slideInHorizontally(move) { way * it / 4 } + fadeIn()) togetherWith (slideOutHorizontally(move) { -way * it / 4 } + fadeOut())
     }) { p ->
         when (p) {
-            Page.Install -> InstallScreen(installing)
+            Page.Install -> InstallScreen(installing, if (list.find { it.id == installing.id }?.distro == ANDROID) ANDROID_STAGES else STAGES)
             Page.Mirror -> MirrorScreen { page = Page.Home }
             Page.Settings -> SettingsScreen { page = Page.Home }
-            Page.Distro -> WelcomeScreen(first, (s as? State.Failed)?.why, { page = Page.Home }, { page = Page.Mirror }) { distro = it.id; page = Page.Desktop }
+            Page.Distro -> WelcomeScreen(first, (s as? State.Failed)?.why, { page = Page.Home }, { page = Page.Mirror }) { distro = it.id; page = if (it.id == ANDROID) Page.Android else Page.Desktop }
             Page.Desktop -> DISTROS.find { it.id == distro }?.let { d ->
                 DesktopScreen(d, { page = if (first) Page.Home else Page.Distro }) { desktop = it.id; page = Page.Account }
             }
+            Page.Android -> AndroidScreen({ page = if (first) Page.Home else Page.Distro }) { gb, root, mobileData ->
+                val n = App.systems.create(DISTROS.first { it.id == ANDROID }, ANDROID, "", gb, root)
+                current = n.id
+                page = Page.Home
+                Engine.install(c.applicationContext, n, "", gb, mobileData)
+            }
             Page.Account -> AccountScreen({ page = Page.Desktop }) { user, password, gb ->
-                val n = App.systems.create(DISTROS.first { it.id == distro }, DESKTOPS.first { it.id == desktop }, user, gb)
+                val n = App.systems.create(DISTROS.first { it.id == distro }, desktop, user, gb)
                 current = n.id
                 page = Page.Home
                 Engine.install(c.applicationContext, n, password)
             }
             Page.Home -> shown?.let { sys ->
-                LaunchedEffect(sys.id) { if (at == Page.Home) Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }
+                LaunchedEffect(sys.id) { if (at == Page.Home) c.boot(sys) }
                 LoginScreen(sys, ready, s, { current = it }, { page = Page.Distro }, { page = Page.Mirror }, { page = Page.Settings })
             }
         }
     }
+}
+
+fun Context.boot(sys: LinuxSystem) {
+    (this as? Activity)?.androidEdges()?.let { Engine.edges = it }
+    Engine.boot(applicationContext, sys.id, if (sys.distro == ANDROID) androidMode() else linuxMode())
 }
 
 /** Title, back or another button, and a scrolling column that stays narrow on tablets. */
@@ -186,7 +200,7 @@ fun WelcomeScreen(first: Boolean, failed: String?, onBack: () -> Unit, onMirror:
     var all by rememberSaveable { mutableStateOf(false) }
     Page(if (first) "Welcome to Saltioid" else "Add a system", { if (!first) Back(onBack) }) {
         if (failed != null) Problem(failed)
-        Text("Which Linux would you like to use?", Modifier.appear(0), style = MaterialTheme.typography.titleLarge)
+        Text("Which system would you like to use?", Modifier.appear(0), style = MaterialTheme.typography.titleLarge)
         @Composable
         fun one(d: Distro, i: Int) = Choice(d.name, d.about, Modifier.appear(i), if (d.fresh) "New" else null, { Badge(d.id, 56.dp) }) { onPick(d) }
         DISTROS.filter { it.group == POPULAR }.forEachIndexed { i, d -> one(d, i + 1) }
@@ -255,6 +269,35 @@ fun AccountScreen(onBack: () -> Unit, onDone: (String, String, Int) -> Unit) {
     }
 }
 
+/** What an Android needs to know: it asks for the rest itself. */
+@Composable
+fun AndroidScreen(onBack: () -> Unit, onDone: (Int, Boolean, Boolean) -> Unit) {
+    var gb by rememberSaveable { mutableIntStateOf(32) }
+    var root by rememberSaveable { mutableStateOf(false) }
+    var mobile by rememberSaveable { mutableStateOf(false) }
+    val image = remember { runCatching { AndroidImage(App.app) }.getOrNull() }
+    val here = image?.installed == true
+    Page("Android 17", { Back(onBack) }, { Badge(ANDROID, 44.dp, Modifier.padding(end = 12.dp)) }, bottom = {
+        BigButton("Install", { onDone(gb, root, mobile) }, icon = Icons.Default.Check)
+        Centered(if (here) "Nothing to download: another Android has it already." else "Downloads about 660 MB once.")
+    }) {
+        Text("LineageOS 24, a whole Android of its own: other apps, other accounts, other settings. Nothing in it can see this device's.", Modifier.appear(0))
+        Text("Room for it, at most", Modifier.padding(top = 8.dp).appear(1), style = MaterialTheme.typography.titleMedium)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().appear(1)) {
+            val sizes = listOf(16, 32, 64, 128)
+            sizes.forEachIndexed { i, n -> SegmentedButton(gb == n, { gb = n }, SegmentedButtonDefaults.itemShape(i, sizes.size), Modifier.heightIn(min = 52.dp)) { Text("$n GB") } }
+        }
+        Text("Only what it uses is taken from this device, and about 3 GB for Android itself.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Section("Options", 2) {
+            Toggle("Root", "With Magisk. Only inside this Android, never on your device.", Icons.Default.Lock, root) { root = it }
+            if (!here) Toggle("Download on mobile data", "Otherwise only on Wi-Fi", Icons.Default.Warning, mobile) { mobile = it }
+        }
+        Text("The image comes from Kernarium's Andarium project on GitHub. Apps that need Google Play do not run, nor do 32-bit ones.", Modifier.appear(3), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+val ANDROID_STAGES = listOf(0 to "Find the newest", 2 to "Download", 70 to "Check it", 72 to "Unpack", 92 to "Make its disk")
+
 /** The parts of an installation and the percentage each begins at, as in guest/install.sh. */
 val STAGES = listOf(0 to "Prepare the disk", 4 to "Download", 26 to "Unpack", 30 to "Install the desktop", 92 to "Create your account", 95 to "Finish")
 
@@ -266,7 +309,7 @@ private fun since(start: Long): Int {
 }
 
 @Composable
-fun InstallScreen(s: State.Installing) {
+fun InstallScreen(s: State.Installing, stages: List<Pair<Int, String>> = STAGES) {
     val logs by Engine.logs.collectAsState()
     val start = rememberSaveable { System.nanoTime() }
     Page("Installing") {
@@ -280,11 +323,11 @@ fun InstallScreen(s: State.Installing) {
         Centered(s.text, Modifier.heightIn(min = 40.dp))
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surfaceContainerHigh), shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) {
-                val now = STAGES.indexOfLast { s.percent >= it.first }
-                STAGES.forEachIndexed { i, (_, name) -> Stage(name, i < now || s.percent == 100, i == now && s.percent < 100) }
+                val now = stages.indexOfLast { s.percent >= it.first }
+                stages.forEachIndexed { i, (_, name) -> Stage(name, i < now || s.percent == 100, i == now && s.percent < 100) }
             }
         }
-        Centered("You can leave the app. Linux goes on installing.")
+        Centered("You can leave the app. It goes on installing.")
         Logs(logs)
     }
 }
@@ -369,11 +412,11 @@ private fun Hero(sys: LinuxSystem, state: State, ready: Boolean, retry: () -> Un
                 } else LinearProgressIndicator(Modifier.fillMaxWidth().height(10.dp))
                 val left = (last - sec).toInt()
                 Text(
-                    doing.ifEmpty { "Starting Linux" } + if (left > 2) " · about $left s" else if (last == 0f) " · $sec s" else "",
+                    doing.ifEmpty { if (sys.distro == ANDROID) "Starting Android" else "Starting Linux" } + if (left > 2) " · about $left s" else if (last == 0f) " · $sec s" else "",
                     style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (off) BigButton("Start Linux", retry, icon = Icons.Default.PlayArrow)
+            if (off) BigButton(if (sys.distro == ANDROID) "Start Android" else "Start Linux", retry, icon = Icons.Default.PlayArrow)
         }
     }
 }
@@ -409,7 +452,8 @@ fun LoginScreen(
         busy = true
         scope.launch {
             // A desktop must start at the size of the screen it is for, not find out later
-            c.linuxMode().run { Native.setSize(w, h, mmW, mmH) }
+            Engine.size(c.linuxMode())
+            Native.refresh(c.linuxHz())
             val before = Native.frames()
             error = Engine.login(sys.user, password, session.id, (c as? Activity)?.panel().orEmpty())
             busy = false
@@ -420,7 +464,7 @@ fun LoginScreen(
         }
     }
     Page(
-        "Hello, ${sys.user}",
+        if (sys.distro == ANDROID) "Android" else "Hello, ${sys.user}",
         { FilledTonalIconButton({ sheet = true }, Modifier.padding(start = 8.dp).size(48.dp)) { Icon(Icons.Default.Add, "Systems") } },
         { FilledTonalIconButton(onSettings, Modifier.padding(end = 8.dp).size(48.dp)) { Icon(Icons.Default.Settings, "Settings") } },
     ) {
@@ -430,8 +474,8 @@ fun LoginScreen(
                 leadingIcon = { Badge(s.distro, 32.dp) }, shape = CircleShape,
             )
         }
-        Hero(sys, state, ready != null) { Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }
-        AnimatedVisibility(ready != null, enter = expandVertically(spring(0.8f, Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        Hero(sys, state, ready != null) { c.boot(sys) }
+        if (sys.distro == ANDROID) AndroidPart(sys, ready != null, (state as? State.Starting)?.id == sys.id) else AnimatedVisibility(ready != null, enter = expandVertically(spring(0.8f, Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Open", style = MaterialTheme.typography.titleMedium)
                 FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
@@ -442,14 +486,16 @@ fun LoginScreen(
                 }
             }
         }
-        Password(password, "Password", true, error != null, ::login) { password = it; error = null }
+        if (sys.distro != ANDROID) Password(password, "Password", true, error != null, ::login) { password = it; error = null }
         AnimatedVisibility(error != null) { Text(error.orEmpty(), color = MaterialTheme.colorScheme.error) }
-        BigButton(if (busy) "Logging in" else "Log in", ::login, enabled = ready != null && !busy && password.isNotEmpty(), busy = busy, icon = Icons.AutoMirrored.Filled.ArrowForward)
+        if (sys.distro != ANDROID) BigButton(if (busy) "Logging in" else "Log in", ::login, enabled = ready != null && !busy && password.isNotEmpty(), busy = busy, icon = Icons.AutoMirrored.Filled.ArrowForward)
         AnimatedVisibility(busy) { Centered("The first log-in can take a few minutes.") }
+        AddingCard(sys, ready != null)
         OutsideSwitch()
         if (tablet && ready != null) TabletSwitch()
         Tiles(
             { m -> Tile("Files", Pics.Folder, m) { openFiles(c, sys.id) } },
+            if (ready != null && sys.distro != ANDROID) ({ m -> AddDesktopTile(sys, sessions, m) }) else null,
             { m -> Tile("New system", Icons.Default.Add, m, onClick = onAdd) },
             { m -> Tile("Be a screen", Pics.Tablet, m, onClick = onMirror) },
             if (ready != null) ({ m -> Tile("Shut down", Pics.Power, m) { Engine.shutdownAsync(c.applicationContext) } }) else null,
@@ -460,6 +506,88 @@ fun LoginScreen(
     }
     if (sheet) ModalBottomSheet({ sheet = false }) {
         SystemsSheet(sys, all, { sheet = false; onSwitch(it) }, { sheet = false; onAdd() }, { sheet = false; onMirror() })
+    }
+}
+
+/** Android asks for no password: it has a lock screen of its own. */
+@Composable
+private fun AndroidPart(sys: LinuxSystem, ready: Boolean, starting: Boolean) {
+    val c = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf<String?>(null) }
+    var said by remember(sys.id) { mutableStateOf<String?>(null) }
+    fun work(what: String, done: String, job: () -> String?) {
+        if (busy != null) return
+        busy = what
+        said = null
+        scope.launch {
+            said = withContext(Dispatchers.IO) { job() } ?: done
+            busy = null
+        }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u -> if (u != null) work("Installing the app", "The app is installed") { AndroidLink.install(c.applicationContext, u) } }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (ready || starting) BigButton(if (ready) "Open Android" else "Watch it start", {
+            c.startActivity(Intent(c, DesktopActivity::class.java).putExtra("name", sys.name).putExtra("distro", sys.distro).putExtra("frames", Engine.framesBefore))
+        }, icon = Icons.AutoMirrored.Filled.ArrowForward, tonal = !ready)
+        if (ready) {
+            Tiles(
+                { m -> Tile("Install an app", Icons.Default.Add, m, busy == null) { pick.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "application/zip", "application/*")) } },
+                { m -> Tile("Get F-Droid", Icons.Default.ShoppingCart, m, busy == null) { work("Getting F-Droid, a store of free apps", "F-Droid is installed") { AndroidLink.installStore(c.applicationContext) } } },
+                { m -> Tile("Speed up apps", Pics.Bolt, m, busy == null) {
+                    work("Compiling the apps for this processor. It takes some minutes", "The apps are compiled") {
+                        runCatching { Adb.shell("cmd package compile -m speed-profile -a; cmd package compile -m speed com.android.systemui") }.exceptionOrNull()?.message
+                    }
+                } },
+            )
+        }
+        AnimatedVisibility(busy != null || said != null) {
+            Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+                Row(Modifier.padding(20.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                    if (busy != null) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp) else Icon(Icons.Default.Info, null)
+                    Text(busy ?: said.orEmpty())
+                }
+            }
+        }
+    }
+}
+
+/** One more desktop for a system that runs. */
+@Composable
+private fun AddDesktopTile(sys: LinuxSystem, sessions: List<Session>, m: Modifier) {
+    var open by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Tile("Add a desktop", Pics.Monitor, m, Adding.state.collectAsState().value == null) { open = true }
+    if (open) AlertDialog(
+        { open = false }, icon = { Icon(Pics.Monitor, null) }, title = { Text("Add a desktop") }, confirmButton = {}, dismissButton = { TextButton({ open = false }) { Text("Close") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                val more = missing(sys, sessions)
+                if (more.isEmpty()) Text("It has all there are for it.")
+                for (d in more) Choice(d.name, d.about, sign = { DesktopSign(d.id) }) { open = false; scope.launch { Adding.start(sys, d) } }
+            }
+        },
+    )
+}
+
+/** The desktops a system could have and does not; a session's name begins like its desktop's. */
+fun missing(sys: LinuxSystem, sessions: List<Session>): List<Desktop> = DISTROS.find { it.id == sys.distro }?.choices.orEmpty().filter { d ->
+    d.id != "terminal" && sessions.none { it.id == d.id || (it.id.startsWith(d.id) && !(d.id == "plasma" && "mobile" in it.id)) }
+}
+
+@Composable
+private fun AddingCard(sys: LinuxSystem, ready: Boolean) {
+    val a by Adding.state.collectAsState()
+    val now = a?.takeIf { it.system == sys.id } ?: return
+    if (!ready) return
+    val col = MaterialTheme.colorScheme
+    Card(Modifier.fillMaxWidth().appear(0), colors = CardDefaults.cardColors(if (now.failed) col.errorContainer else col.tertiaryContainer), shape = MaterialTheme.shapes.large) {
+        Column(Modifier.padding(20.dp), Arrangement.spacedBy(10.dp)) {
+            Text(if (now.failed) "${now.desktop} could not be added" else "Adding ${now.desktop}", style = MaterialTheme.typography.titleMedium)
+            if (!now.failed) LinearProgressIndicator({ now.percent / 100f }, Modifier.fillMaxWidth().height(10.dp))
+            Text(now.text, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (now.failed) TextButton({ Adding.state.value = null }) { Text("Close") }
+        }
     }
 }
 
@@ -492,8 +620,9 @@ private fun TabletSwitch() {
     val c = LocalContext.current
     val code by MirrorHost.code.collectAsState()
     val client by MirrorHost.client.collectAsState()
+    val slow by MirrorHost.slow.collectAsState()
     Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-        Toggle("Tablet", if (client != null) "Connected" else code?.let { "Code $it" } ?: "Show Linux on it", Pics.Tablet, code != null) {
+        Toggle("Tablet", if (client != null) (if (slow) "Connected, but on slow 2.4 GHz Wi-Fi. 5 GHz lags far less" else "Connected") else code?.let { "Code $it" } ?: "Show Linux on it", Pics.Tablet, code != null) {
             if (it) MirrorHost.start(c.applicationContext) else MirrorHost.stop()
         }
     }
@@ -530,6 +659,20 @@ object Prefs {
     var speed: Boolean
         get() = p.getBoolean("speed", false)
         set(v) = p.edit().putBoolean("speed", v).apply()
+
+    /** What is copied on one side can be pasted on the other. */
+    var clipboard: Boolean
+        get() = p.getBoolean("clipboard", true)
+        set(v) = p.edit().putBoolean("clipboard", v).apply()
+
+    var microphone: Boolean
+        get() = p.getBoolean("microphone", false)
+        set(v) = p.edit().putBoolean("microphone", v).apply()
+
+    /** As many pictures a second as the screen can show, up to 120. */
+    var smooth: Boolean
+        get() = p.getBoolean("smooth", true)
+        set(v) = p.edit().putBoolean("smooth", v).apply()
 
     /** A switch for a tablet on the log-in screen. */
     var tablet: Boolean
@@ -581,6 +724,12 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
                 "Processor cores for Linux", if (cores == all) "All $all" else "$cores of $all", "From the next start of a system. Fewer keep the phone cooler.", Pics.Bolt,
                 cores, 1..all, { cores = it },
             ) { Prefs.cores = if (cores == all) 0 else cores }
+            var smooth by remember { mutableStateOf(Prefs.smooth) }
+            Toggle("High refresh rate", "Up to 120 pictures a second if the screen can. Without it, 60: cooler, and lasts longer.", Pics.Monitor, smooth) {
+                smooth = it
+                Prefs.smooth = it
+                if (Engine.running && !Engine.android) Native.refresh(c.linuxHz())
+            }
             var gpu by remember { mutableStateOf(Prefs.keepOnGpu) }
             Toggle("Keep frames on the GPU", "Faster. From the next start of a system. Turn it off if the picture looks wrong.", Pics.Monitor, gpu) {
                 gpu = it
@@ -588,7 +737,17 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
                 if (it) Engine.retryGpu(c)
             }
         }
-        Section("Help", 2) {
+        Section("Shared with this device", 2) {
+            var clip by remember { mutableStateOf(Prefs.clipboard) }
+            Toggle("Clipboard", "Copy here, paste there, and the other way round", Pics.Copy, clip) { clip = it; Prefs.clipboard = it }
+            var mic by remember { mutableStateOf(Prefs.microphone) }
+            fun mic(on: Boolean) { mic = on; Prefs.microphone = on; if (Engine.running) Native.microphone(on) }
+            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { mic(it) }
+            Toggle("Microphone", "Only open while something in the system records", Pics.Mic, mic) {
+                if (it && c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) ask.launch(Manifest.permission.RECORD_AUDIO) else mic(it)
+            }
+        }
+        Section("Help", 3) {
             Action("Developer options", "\"Disable child process restrictions\" keeps Android from closing Linux", Icons.Default.Build) {
                 runCatching { c.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
             }
@@ -633,7 +792,7 @@ fun SystemsSheet(
                     Badge(s.distro, 48.dp)
                     Column(Modifier.weight(1f)) {
                         Text(s.name, style = MaterialTheme.typography.titleMedium)
-                        Text(if (s.name == distroName(s.distro)) s.user else "${distroName(s.distro)} · ${s.user}", style = MaterialTheme.typography.bodyMedium)
+                        Text(if (s.distro == ANDROID) (if (s.root) "LineageOS 24 with root" else "LineageOS 24") else if (s.name == distroName(s.distro)) s.user else "${distroName(s.distro)} · ${s.user}", style = MaterialTheme.typography.bodyMedium)
                     }
                     IconButton({ openFiles(c, s.id) }, enabled = s.ready) { Icon(Pics.Folder, "Files of ${s.name}") }
                     IconButton({ name = s.name; renamed = s.id }) { Icon(Icons.Default.Edit, "Rename ${s.name}") }
@@ -654,6 +813,7 @@ fun SystemsSheet(
                         Engine.closeFiles()
                         if (s.id == sys.id) Engine.shutdown()
                         App.systems.delete(s.id)
+                        App.systems.tidyAndroid()
                     }
                 }, colors = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError)) { Text("Delete") }
             },

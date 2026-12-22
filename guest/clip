@@ -1,0 +1,13 @@
+#!/bin/sh
+# The desktop's clipboard: clip get | clip set (text on stdin)
+if [ -d /run/systemd/system ]; then u=$(systemctl show -P User saltioid-session.service)
+else u=$(stat -c %U /var/log/saltioid-desktop.log 2>/dev/null); fi
+[ -n "$u" ] && command -v wl-copy >/dev/null || exit 1
+r=/run/user/$(id -u "$u")
+for w in "$r"/wayland-*; do case $w in *.lock) ;; *) [ -S "$w" ] && break ;; esac; done
+[ -S "$w" ] || exit 1
+as() { timeout 3 runuser -u "$u" -- env XDG_RUNTIME_DIR="$r" WAYLAND_DISPLAY="${w##*/}" "$@" 2>/dev/null; }
+case $1 in
+get) as wl-paste -n -t text | head -c 500000 ;;
+set) as wl-copy -t text/plain > /dev/null ;;	# leaves a process behind that hands it out
+esac

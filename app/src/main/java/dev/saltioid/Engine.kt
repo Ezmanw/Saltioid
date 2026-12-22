@@ -26,6 +26,7 @@ import java.io.File
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 class App : Application() {
     override fun onCreate() {
@@ -65,6 +66,18 @@ object Engine {
     // The kernel mentions every finished program's process; that is not news
     private val noise = Regex("host child \\d+ killed by signal 9")
 
+    /** The system that runs is an Android: its screen keeps the size it started with. */
+    @Volatile var android = false
+        private set
+    /** The camera and the corners of this screen, for an Android guest ([androidEdges]). */
+    @Volatile var edges: List<String>? = null
+    /** Pictures drawn before this start. */
+    @Volatile var framesBefore = 0L
+        private set
+
+    /** The display Linux is on has another size now. */
+    fun size(m: Mode) { if (!android) Native.setSize(m.w, m.h, m.mmW, m.mmH) }
+
     /** What Linux does while it starts, as systemd says it. */
     val doing = MutableStateFlow("")
     /** What the desktop draws with, and the last word on how fast. */
@@ -73,10 +86,15 @@ object Engine {
     @Volatile var startedAt = 0L
         private set
     private val news = Regex("(?:Started|Finished|Reached target|Mounted|Starting) (.{3,80})")
+    private val androidNews = listOf(
+        "init first stage started" to "Android wakes up", "Loading SELinux policy" to "Loading the security rules",
+        "init second stage started" to "Mounting the disks", "starting service 'surfaceflinger'" to "Starting the display",
+        "starting service 'zygote'" to "Starting the apps' home", "starting service 'bootanim'" to "Almost there: Android starts its services",
+    )
     private val colours = Regex("\u001b?\\[[0-9;]*[A-Za-z]")
 
     /** "Started avahi-daemon.service - Avahi mDNS/DNS-SD Stack." is "Avahi mDNS/DNS-SD Stack" */
-    fun newsIn(line: String) = news.find(colours.replace(line, ""))?.groupValues?.get(1)?.substringAfter(" - ")?.trim(' ', '.', '\u2026')
+    fun newsIn(line: String) = androidNews.firstOrNull { it.first in line }?.second ?: news.find(colours.replace(line, ""))?.groupValues?.get(1)?.substringAfter(" - ")?.trim(' ', '.', '\u2026')
 
     fun log(line: String) {
         if (line.startsWith("screen: ")) speed = line.removePrefix("screen: ")
@@ -115,6 +133,34 @@ object Engine {
         }.start()
     }
 
+    private fun androidKernel(c: Context, s: LinuxSystem, m: Mode, hz: Int): Process {
+        val lib = c.applicationInfo.nativeLibraryDir
+        val run = runDir(c)
+        // The display and the GPU's translator need a core or two for themselves
+        val cpus = Prefs.cores.let { if (it == 0) (allCores() - 2).coerceAtLeast(1) else minOf(it, allCores()) }
+        val args = mutableListOf("$lib/libandroidlinux.so") + AndroidImage(c).args(App.systems.disk(s.id), s.root) + listOfNotNull(
+            "mem=${androidMemory(Prefs.memory, totalMemory(c))}M", "ncpus=$cpus", "seccomp=on", "stub_exe=$lib/libandroidstub.so", "uml_dir=$run", "con0=fd:0,fd:1",
+            "androidboot.lcd_density=${c.androidDensity(m)}",
+            edges?.takeIf { m.w == c.androidMode().w && MirrorHost.client.value == null }?.let { "androidboot.kernarium.edges=1/${m.w}x${m.h}/${it[0]}/-/${it[1]}/${it[2]}/${it[3]}" },
+            // Only this app can reach it: nobody else needs to be kept out
+            "androidboot.kernarium.adb_auth=0", "androidboot.kernarium.adb_tcp=0",
+            "androidboot.product.hardware.sku=haptics", "androidboot.kernarium.orientation=1", "androidboot.kernarium.compass=1",
+            if (Prefs.clipboard) "androidboot.kernarium.clipboard=1" else null,
+            if (hz >= 100) "androidboot.kernarium.high_refresh=1" else null,
+            TimeZone.getDefault().id.takeIf { Regex("[A-Za-z0-9][A-Za-z0-9_+/-]{0,63}").matches(it) }?.let { "androidboot.kernarium.timezone=$it" },
+            // First of all devices: Android's rules only let its display use this one
+            "virtio_uml.device=$run/gpu:16",
+        ) + listOf("touch:18", "keys:18", "kbd:18", "mouse:18", "pointer:18", "vsock:19", "net:1", "snd:25").map { "virtio_uml.device=$run/$it" }
+        return ProcessBuilder(args).redirectErrorStream(true).directory(run).apply {
+            environment()["TMPDIR"] = run.path
+            environment()["HOME"] = run.path
+            environment()["UML_REBOOT_EXIT"] = "1" // with 99, so that its devices are new as well
+        }.start()
+    }
+
+    /** Android is at home in 4 GB, and wants at least 2.5. */
+    fun androidMemory(gb: Int, total: Int) = if (gb == 0) (total * 3 / 8).coerceIn(2560, 6144) else (minOf(gb, mostMemory(total)) * 1024).coerceAtLeast(2560)
+
     /** RAM for the guest: a good share, but Android must keep breathing. */
     private fun memory(c: Context): Int {
         val gb = Prefs.memory
@@ -138,14 +184,14 @@ object Engine {
 
     /** Device threads that wait for a kernel that never came would block the next start. */
     private fun unstick(c: Context) {
-        for (n in listOf("gpu", "touch", "kbd", "mouse", "pointer", "vsock", "net", "snd")) runCatching {
+        for (n in listOf("gpu", "touch", "keys", "kbd", "mouse", "pointer", "vsock", "net", "snd")) runCatching {
             LocalSocket().use { it.connect(LocalSocketAddress("${runDir(c)}/$n", LocalSocketAddress.Namespace.FILESYSTEM)) }
         }
     }
 
     // ---- installing ----
 
-    fun install(c: Context, s: LinuxSystem, password: String) {
+    fun install(c: Context, s: LinuxSystem, password: String, gb: Int = 0, mobileData: Boolean = false) {
         val before = state.value
         logs.value = emptyList()
         state.value = State.Installing(s.id, 1, "Starting")
@@ -154,11 +200,15 @@ object Engine {
             claimDisks()
             if (before is State.Starting || before is State.Ready) shutdown()
             state.value = State.Installing(s.id, 1, "Starting")
-            val r = runCatching { runInstall(c, s, password) }
+            val r = runCatching {
+                if (s.distro != ANDROID) return@runCatching runInstall(c, s, password)
+                AndroidImage(c).install(App.systems.disk(s.id), gb, mobileData) { n, text -> state.value = State.Installing(s.id, n, text) }
+                null
+            }
             process = null
             unstick(c)
             releaseDisks()
-            val why = r.exceptionOrNull()?.message ?: r.getOrNull()
+            val why = r.exceptionOrNull()?.let { it.message ?: "$it" } ?: r.getOrNull()
             if (why == null) {
                 App.systems.markReady(s.id)
                 state.value = State.Off
@@ -238,24 +288,39 @@ object Engine {
         startedAt = System.nanoTime()
         state.value = State.Starting(id)
         EngineService.start(c)
+        val sys = App.systems.list.value.find { it.id == id }
+        android = sys?.distro == ANDROID
+        framesBefore = Native.frames()
+        val hz = c.linuxHz()
+        Native.refresh(if (android && hz < 100) 60 else hz)
         Native.keepOnGpu(Prefs.keepOnGpu)
+        Native.microphone(Prefs.microphone)
         val err = Native.start(runDir(c).path, true, mode.w, mode.h, true)
         if (err != 0) {
             state.value = State.Failed(id, "The devices did not start: ${Os.strerror(-err)}")
             return EngineService.stop(c)
         }
         Native.setSize(mode.w, mode.h, mode.mmW, mode.mmH)
-        MirrorHost.client.value?.run { Native.setSize(w, h, mmW, mmH) } // it came in the meantime
-        val p = runCatching { kernel(c, id, "boot", memory(c), true) }.getOrElse {
+        MirrorHost.client.value?.let(::size) // it came in the meantime
+        val p = runCatching { if (android) androidKernel(c, sys!!, mode, hz) else kernel(c, id, "boot", memory(c), true) }.getOrElse {
             state.value = State.Failed(id, "Linux did not start: ${it.message}")
             unstick(c)
             return EngineService.stop(c)
         }
         process = p
-        scope.launch { waitForAgent(id, p) }
+        val link = if (android) AndroidLink(c, sys!!) else null
+        if (link != null) link.start { if (p.isAlive) isUp(c, id, emptyList(), link) } else scope.launch { waitForAgent(c, id, p) }
         runCatching { p.inputStream.bufferedReader().forEachLine { log(it) } }
         val code = p.waitFor()
+        link?.stop()
+        Bridge.stop(c)
         unstick(c)
+        if (process === p && android && code == 99) { // it wants to start again, unless it does so over and over
+            val soon = System.nanoTime() - startedAt < 90_000_000_000
+            restarts = if (soon) restarts + 1 else 0
+            if (restarts < 3) return run(c, id, mode)
+            restarts = 0
+        }
         if (process === p) {
             process = null
             state.value = if (code == 0) State.Off else State.Failed(id, "Linux stopped ($code)")
@@ -263,16 +328,27 @@ object Engine {
         }
     }
 
-    private suspend fun waitForAgent(id: String, p: Process) {
+    private var restarts = 0
+
+    private fun isUp(c: Context, id: String, s: List<Session>, link: AndroidLink?) {
+        Prefs.startTime(id, ((System.nanoTime() - startedAt) / 1_000_000).toInt())
+        state.value = State.Ready(id, s)
+        Bridge.start(c, link)
+    }
+
+    private suspend fun waitForAgent(c: Context, id: String, p: Process) {
         while (p.isAlive) {
             if (request("PING") == "OK") {
-                val s = sessions()
-                Prefs.startTime(id, ((System.nanoTime() - startedAt) / 1_000_000).toInt())
-                state.value = State.Ready(id, s)
-                return
+                return isUp(c, id, sessions(), null)
             }
             delay(700)
         }
+    }
+
+    /** There may be more desktops now. */
+    suspend fun lookAgain() {
+        val s = state.value as? State.Ready ?: return
+        state.value = s.copy(sessions = sessions())
     }
 
     private suspend fun sessions() = request("SESSIONS").orEmpty().lines().filter { '\t' in it }.map {
@@ -383,7 +459,8 @@ object Engine {
     suspend fun shutdown() {
         val p = process ?: return
         process = null
-        withTimeoutOrNull(5000) { request("POWEROFF") }
+        if (android) thread(isDaemon = true) { runCatching { Adb.shell("sync; reboot -p") } } // its answer never comes
+        else withTimeoutOrNull(5000) { request("POWEROFF") }
         if (!withContext(Dispatchers.IO) { p.waitFor(25, TimeUnit.SECONDS) }) p.destroyForcibly().waitFor()
         state.value = State.Off
     }

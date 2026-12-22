@@ -2,7 +2,10 @@
 /*
  * Saltioid's helper inside the guest. The app reaches it over vsock:
  *   port 5000  one request per connection, lines of text, answer ends with EOF
- *              PING | PANEL\n<w> <h> <mm w> <mm h> <corner radius> <scale>\n<cutout: x y w h>... | SESSIONS | STATUS | RENDERER | LOGOUT | POWEROFF
+ *              PING | PANEL\n<w> <h> <mm w> <mm h> <corner radius> <scale>\n<cutout: x y w h>... | SESSIONS | STATUS
+ *              ADD\n<distro>\n<desktop> (install one more) | ADDING (how far that is)
+ *              BATTERY\n<percent>\n<charging, discharging or full>\n<on or off: plugged in>
+ *              CLIPSET\n<text> | CLIPGET | RENDERER | LOGOUT | POWEROFF
  *              LOGIN\n<user>\n<password>\n<session id>
  *   port 5001  a terminal: SHELL\n<user>\n<password>\n<cols> <rows>\n, answered by one
  *              line (OK or ERR ...), then raw output one way and frames the other:
@@ -330,11 +333,51 @@ static bool panel(char *text)
 	return true;
 }
 
+/* The kernel's battery is one for tests: it has whatever charge it is told */
+static void battery(const char *what, const char *value)
+{
+	char path[100];
+	int fd;
+
+	snprintf(path, sizeof(path), "/sys/module/test_power/parameters/%s", what);
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd >= 0 && write(fd, value, strlen(value)) < 0)
+		perror(what);
+	if (fd >= 0)
+		close(fd);
+}
+
+static bool clip_set(const char *text)
+{
+	int p[2], st = -1;
+	pid_t pid;
+
+	if (pipe2(p, O_CLOEXEC))
+		return false;
+	pid = fork();
+	if (!pid) {
+		dup2(p[0], 0);
+		execl("/usr/lib/saltioid/clip", "clip", "set", NULL);
+		_exit(127);
+	}
+	close(p[0]);
+	for (size_t n = strlen(text), o = 0; o < n;) {
+		ssize_t r = write(p[1], text + o, n - o);
+
+		if (r <= 0)
+			break;
+		o += r;
+	}
+	close(p[1]);
+	return pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && !WEXITSTATUS(st);
+}
+
 static const char *only_files;	/* the root of a system that is not running */
 
 static void control(int fd)
 {
-	char b[2048], *l[4] = { "", "", "", "" }, *save = NULL, *t, st[160] = "";
+	static char b[1 << 20];
+	char *l[4] = { "", "", "", "" }, *save = NULL, *t, st[160] = "";
 	size_t n = 0;
 	ssize_t r;
 	int i = 0;
@@ -345,6 +388,10 @@ static void control(int fd)
 	b[n] = 0;
 	if (!strncmp(b, "PANEL\n", 6)) {
 		say(fd, panel(b + 6) ? "OK\n" : "ERR No panel\n");
+		return;
+	}
+	if (!strncmp(b, "CLIPSET\n", 8)) {
+		say(fd, clip_set(b + 8) ? "OK\n" : "ERR No clipboard\n");
 		return;
 	}
 	for (t = strtok_r(b, "\n", &save); t && i < 4; t = strtok_r(NULL, "\n", &save))
@@ -368,6 +415,33 @@ static void control(int fd)
 		say(fd, "%s\n", st);
 	} else if (!strcmp(l[0], "LOGIN")) {
 		login(fd, l[1], l[2], l[3]);
+	} else if (!strcmp(l[0], "ADD")) {
+		if (!name_ok(l[1]) || !name_ok(l[2])) {
+			say(fd, "ERR No such desktop\n");
+			return;
+		}
+		say(fd, "OK\n");
+		shutdown(fd, SHUT_RDWR);
+		setsid();
+		run((char *[]){ "/usr/lib/saltioid/add", l[1], l[2], NULL }, NULL, 0);
+	} else if (!strcmp(l[0], "ADDING")) {
+		run((char *[]){ "cat", "/run/saltioid/adding", NULL }, st, sizeof(st));
+		say(fd, "%s\n", st);
+	} else if (!strcmp(l[0], "BATTERY")) {
+		battery("battery_capacity", l[1]);
+		battery("battery_status", l[2]);
+		battery("ac_online", l[3]);
+		battery("usb_online", "off");
+		say(fd, "OK\n");
+	} else if (!strcmp(l[0], "CLIPGET")) {
+		pid_t pid = fork();
+
+		if (!pid) {
+			dup2(fd, 1);
+			execl("/usr/lib/saltioid/clip", "clip", "get", NULL);
+			_exit(127);
+		}
+		waitpid(pid, NULL, 0);
 	} else if (!strcmp(l[0], "LOGOUT")) {
 		stop();
 		say(fd, "OK\n");
@@ -444,6 +518,10 @@ static void terminal(int fd)
 	pid = forkpty(&m, NULL, NULL, &ws);
 	if (!pid) {
 		setenv("TERM", "xterm-256color", 1);
+		unsetenv("HOME");	/* login -p would keep root's */
+		unsetenv("USER");
+		unsetenv("LOGNAME");
+		unsetenv("SHELL");
 		execlp("login", "login", "-p", "-f", user, NULL);
 		execlp("su", "su", "-", user, NULL);
 		_exit(127);

@@ -2,7 +2,7 @@
 # Puts Saltioid's own files into the system at $1. Runs on every boot.
 r=$1
 mkdir -p "$r/usr/lib/saltioid" "$r/etc/pam.d"
-install -m 755 /saltioid/agent /saltioid/session /saltioid/repair /saltioid/renderer /saltioid/desktop "$r/usr/lib/saltioid/"
+install -m 755 /saltioid/agent /saltioid/session /saltioid/repair /saltioid/renderer /saltioid/desktop /saltioid/add /saltioid/clip /saltioid/packages.sh "$r/usr/lib/saltioid/"
 if [ -e "$r/usr/lib/systemd/systemd" ] || [ -e "$r/lib/systemd/systemd" ]; then
 	mkdir -p "$r/etc/systemd/system/multi-user.target.wants" "$r/etc/systemd/network"
 	install -m 644 /saltioid/saltioid.pam "$r/etc/pam.d/saltioid"

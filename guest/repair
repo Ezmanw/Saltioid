@@ -4,9 +4,21 @@ exec > /var/log/saltioid-repair.log 2>&1
 export DEBIAN_FRONTEND=noninteractive
 case $1 in
 phosh*)
-	command -v gnome-session >/dev/null || [ ! -x /usr/bin/apt-get ] && exit 0
-	get() { apt-get install -y --no-install-recommends gnome-session-bin gnome-session-common gnome-settings-daemon feedbackd; }
-	dpkg --configure -a
-	get || { apt-get update && get; }
+	if ! command -v gnome-session >/dev/null && [ -x /usr/bin/apt-get ]; then
+		get() { apt-get install -y --no-install-recommends gnome-session-bin gnome-session-common gnome-settings-daemon feedbackd; }
+		dpkg --configure -a
+		get || { apt-get update && get; } || exit 1
+	fi
 	;;
 esac
+# For sharing the clipboard, from 1.2 on; nobody waits for it, and it is tried once
+if ! command -v wl-copy >/dev/null && [ ! -e /var/lib/saltioid-clip ]; then
+	touch /var/lib/saltioid-clip
+	(
+		if command -v apt-get; then apt-get install -y --no-install-recommends wl-clipboard || { apt-get update && apt-get install -y --no-install-recommends wl-clipboard; }
+		elif command -v dnf; then dnf -y install wl-clipboard
+		elif command -v pacman; then pacman -S --noconfirm --needed wl-clipboard
+		fi
+	) &
+fi
+exit 0

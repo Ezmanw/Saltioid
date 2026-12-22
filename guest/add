@@ -1,0 +1,45 @@
+#!/bin/sh
+# Adds a desktop to the running system: add <distro> <desktop>. Its last line for
+# the app is in /run/saltioid/adding: "<percent> <text>", "done" or "failed <why>".
+here=$(dirname "$0") distro=$1 desktop=$2 run=/run/saltioid
+mkdir -p $run
+exec > /var/log/saltioid-add.log 2>&1
+say() { echo "$*" > $run/adding.new; mv $run/adding.new $run/adding; }
+die() { say "failed $*"; exit 1; }
+say "1 Loading the package lists"
+. "$here/packages.sh"
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+follow() {
+	n=0 pct=5
+	while IFS= read -r l; do
+		echo "$l"
+		case $l in
+		Unpacking*|Setting\ up*|Get:*|*nstalling*|*:\ unpacking*|*:\ configuring*|Retrieving*|\(*/*\)*|\[*/*\]*)
+			n=$((n + 1))
+			[ $((n % 8)) = 0 ] && [ $pct -lt 95 ] && pct=$((pct + 1))
+			say "$pct $(printf %.80s "$l")" ;;
+		esac
+	done
+}
+try() { rm -f $run/bad; { "$@" 2>&1 || touch $run/bad; } | follow; [ ! -e $run/bad ]; }
+# Display managers must not start: logging in happens in the app
+if [ -d /run/systemd/system ]; then
+	for u in gdm gdm3 sddm lightdm plasmalogin phosh greetd; do ln -sf /dev/null /etc/systemd/system/$u.service; done
+fi
+case $family in
+deb)
+	dpkg --configure -a
+	try apt-get -q update || die "The package lists could not be loaded"
+	try apt-get -y -q -o Dpkg::Use-Pty=0 -o Acquire::Retries=5 install --no-install-recommends $pk ;;
+rpm)
+	[ -z "$extra" ] || try sh -c "$extra"
+	try dnf -y --setopt=install_weak_deps=False --setopt=retries=10 install $pk ;;
+arch) try pacman -Syu --noconfirm --needed $pk ;;
+suse) try zypper -n --gpg-auto-import-keys install --no-recommends $pk ;;
+apk) try apk add -U $pk ;;
+xbps) try xbps-install -Syu xbps && try xbps-install -yu $pk ;;
+*) false ;;
+esac || die "The packages could not be installed"
+rm -f /etc/systemd/system/display-manager.service
+if command -v systemctl >/dev/null; then systemctl daemon-reload; fi
+say done

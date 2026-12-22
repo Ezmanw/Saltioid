@@ -107,6 +107,39 @@ static void heard(const int16_t *s, int frames)
 	n = up[0] = up[1] = peak[0] = peak[1] = 0;
 }
 
+/* The microphone hears 700 Hz while something records */
+static volatile bool hearing;
+static void *whistle(void *unused)
+{
+	int16_t b[480];
+	static double at;
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	while (hearing) {
+		for (int i = 0; i < 480; i++, at += 700.0 / SND_RATE)
+			b[i] = at - (long)at < .5 ? 12000 : -12000;
+		snd_push(b, 480);
+		t.tv_nsec += 10000000;
+		if (t.tv_nsec >= 1000000000) {
+			t.tv_nsec -= 1000000000;
+			t.tv_sec++;
+		}
+		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL);
+	}
+	return NULL;
+}
+
+static void listening(bool on)
+{
+	pthread_t t;
+
+	say(on ? "recording starts" : "recording stops");
+	hearing = on;
+	if (on && !pthread_create(&t, NULL, whistle, NULL))
+		pthread_detach(t);
+}
+
 /* As Android's audio output does: small bites, by its own clock */
 static volatile bool pulling;
 static void *output(void *unused)
@@ -383,7 +416,7 @@ int main(void)
 	pthread_create(&t, NULL, gpu, NULL);
 	if (gpu_fd < 0 || input_start(INPUT_TOUCH, "/tmp/touch", say) || input_start(INPUT_KEYBOARD, "/tmp/kbd", say) ||
 	    input_start(INPUT_MOUSE, "/tmp/mouse", say) ||
-	    input_start(INPUT_POINTER, "/tmp/pointer", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say) || snd_start("/tmp/snd", say, playing, heard))
+	    input_start(INPUT_POINTER, "/tmp/pointer", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say) || snd_start("/tmp/snd", say, playing, heard, listening))
 		say("a device did not start");
 	if (pipe(in))
 		return 1;

@@ -105,6 +105,17 @@ class FilesProvider : DocumentsProvider() {
         }
     }
 
+    private fun isAndroid(id: String) = systems().find { it.id == id }?.distro == ANDROID
+
+    private fun stat(id: String, path: String) =
+        if (isAndroid(id)) AndroidFiles.stat(id, path) else talk(id, "STAT", path) { it.entries() }.firstOrNull()
+
+    private fun list(id: String, path: String) = if (isAndroid(id)) AndroidFiles.list(id, path) else talk(id, "LIST", path) { it.entries() }
+
+    /** MKDIR, CREATE, DELETE or RENAME */
+    private fun change(id: String, what: String, vararg paths: String) =
+        if (isAndroid(id)) AndroidFiles.change(id, what, *paths) else talk(id, what, *paths) { }
+
     /** Android expects this kind of exception; others would end the app. */
     private fun <T> orNotFound(what: () -> T): T = try {
         what()
@@ -146,9 +157,9 @@ class FilesProvider : DocumentsProvider() {
         when {
             documentId == ROOT -> c.folder(ROOT, "Saltioid")
             path == null -> c.folder(id, systems().find { it.id == id }?.name ?: throw FileNotFoundException(id))
-            path == HOME -> c.folder(documentId, "Home", Document.FLAG_DIR_SUPPORTS_CREATE)
+            path == HOME -> c.folder(documentId, if (isAndroid(id)) "Storage" else "Home", Document.FLAG_DIR_SUPPORTS_CREATE)
             path == "/" -> c.folder(documentId, "All files")
-            else -> c.file(documentId, talk(id, "STAT", path) { it.entries() }.firstOrNull() ?: throw FileNotFoundException(path), true)
+            else -> c.file(documentId, stat(id, path) ?: throw FileNotFoundException(path), true)
         }
         c
     }
@@ -159,12 +170,12 @@ class FilesProvider : DocumentsProvider() {
         if (parentDocumentId == ROOT) {
             systems().forEach { c.folder(it.id, it.name) }
         } else if (path == null) {
-            c.folder("$id:$HOME", "Home", Document.FLAG_DIR_SUPPORTS_CREATE)
-            c.folder("$id:/", "All files")
+            c.folder("$id:$HOME", if (isAndroid(id)) "Storage" else "Home", Document.FLAG_DIR_SUPPORTS_CREATE)
+            if (!isAndroid(id)) c.folder("$id:/", "All files")
         } else {
             try {
-                val w = path == HOME || (path != "/" && talk(id, "STAT", path) { it.entries() }.firstOrNull()?.writable == true)
-                for (f in talk(id, "LIST", path) { it.entries() }) c.file("$id:${path.trimEnd('/')}/${f.name}", f, w)
+                val w = path == HOME || (path != "/" && stat(id, path)?.writable == true)
+                for (f in list(id, path)) c.file("$id:${path.trimEnd('/')}/${f.name}", f, w)
             } catch (e: Exception) { // said in the folder itself
                 val why = if (e is ErrnoException) Os.strerror(e.errno) else e.message
                 c.extras = Bundle().apply { putString(DocumentsContract.EXTRA_ERROR, why) }
@@ -185,7 +196,7 @@ class FilesProvider : DocumentsProvider() {
         val folder = mimeType == Document.MIME_TYPE_DIR
         val made = names(displayName.replace('/', '_'), folder).first { n ->
             try {
-                talk(id, if (folder) "MKDIR" else "CREATE", "${path.trimEnd('/')}/$n") { }
+                change(id, if (folder) "MKDIR" else "CREATE", "${path.trimEnd('/')}/$n")
                 true
             } catch (e: ErrnoException) {
                 if (e.errno != OsConstants.EEXIST) throw e
@@ -199,7 +210,7 @@ class FilesProvider : DocumentsProvider() {
     override fun deleteDocument(documentId: String) = orNotFound {
         val (id, path) = split(documentId)
         if (path == null || path == HOME || path == "/") throw FileNotFoundException("This cannot be deleted")
-        talk(id, "DELETE", path) { }
+        change(id, "DELETE", path)
         revokeDocumentPermission(documentId)
         changedIn(parentOf(documentId))
     }
@@ -208,7 +219,7 @@ class FilesProvider : DocumentsProvider() {
         val (id, path) = split(documentId)
         if (path == null || path == HOME || path == "/") throw FileNotFoundException("Rename systems in Saltioid")
         val to = path.substringBeforeLast('/') + "/" + displayName.replace('/', '_')
-        talk(id, "RENAME", path, to) { }
+        change(id, "RENAME", path, to)
         changedIn(parentOf(documentId))
         "$id:$to"
     }
@@ -217,6 +228,7 @@ class FilesProvider : DocumentsProvider() {
         val (id, path) = split(documentId)
         val s = systems().find { it.id == id } ?: throw FileNotFoundException(id)
         if (path == null) throw FileNotFoundException(documentId)
+        if (s.distro == ANDROID) return@orNotFound AndroidFiles.open(context!!, id, path, mode, signal) { changedIn(parentOf(documentId)) }
         val lent = runBlocking { Engine.filesOf(context!!, id) }
         val fd = lent.fd
         var given = false

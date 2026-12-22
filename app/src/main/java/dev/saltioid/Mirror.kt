@@ -19,6 +19,8 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -97,6 +99,13 @@ class SecureChannel(input: InputStream, output: OutputStream, private val code: 
         init(mode, key, GCMParameterSpec(128, ByteBuffer.allocate(12).putInt(0).putLong(n).array()))
     }
 
+    /** For what goes beside this stream: [kind] and [n] are never used twice. */
+    fun seal(kind: Int, n: Long, body: ByteArray): ByteArray = beside(Cipher.ENCRYPT_MODE, txKey!!, kind, n).doFinal(body)
+    fun unseal(kind: Int, n: Long, body: ByteArray): ByteArray? = runCatching { beside(Cipher.DECRYPT_MODE, rxKey!!, kind, n).doFinal(body) }.getOrNull()
+    private fun beside(mode: Int, key: SecretKeySpec, kind: Int, n: Long) = Cipher.getInstance("AES/GCM/NoPadding").apply {
+        init(mode, key, GCMParameterSpec(128, ByteBuffer.allocate(12).putInt(kind).putLong(n).array()))
+    }
+
     @Synchronized
     fun send(type: Int, body: ByteArray) {
         val c = cipher(Cipher.ENCRYPT_MODE, txKey!!, txCount++)
@@ -120,18 +129,25 @@ class SecureChannel(input: InputStream, output: OutputStream, private val code: 
     }
 
     companion object {
-        const val HELLO = 1 // w, h, mm w, mm h: the client's screen; version and whether it has H.265, not sent before 1.1
+        const val HELLO = 1 // w, h, mm w, mm h: the client's screen; version and whether it has H.265, not sent before 1.1; pictures a second from version 4 on
         const val TOUCH = 2 // slot, x, y, action
         const val KEY = 3 // code, down
         const val VIDEO = 4 // codec flags, then H.264 or H.265
         const val SIZE = 5 // w, h, 1 for H.265: the video that follows
-        const val ACK = 6 // one VIDEO has reached the decoder
+        const val ACK = 6 // one VIDEO has reached the decoder: how long it takes; its number if it came as datagrams
         const val POINTER = 7 // x, y, buttons
         const val SCROLL = 8 // dx, dy
         const val CURSOR = 9 // w, h, hot x, hot y, pixels; nothing: no pointer to draw
         const val WELCOME = 10 // the tablet is let in; a key for next time, if it came with a code
         const val SOUND = 11 // 48 kHz, stereo, 16 bits little endian; from version 3 on
-        const val VERSION = 3
+        const val PORT = 12 // send a greeting there, and the video comes back as datagrams
+        const val MISSING = 13 // frame, its pieces; none: all
+        const val ANEW = 14 // a whole picture, please: too much is lost
+        const val VERSION = 4
+
+        /** What [seal] is for. */
+        const val FRAME = 2
+        const val GREETING = 3
 
         fun ints(vararg v: Int): ByteArray = ByteBuffer.allocate(v.size * 4).apply { v.forEach(::putInt) }.array()
         fun ints(b: ByteArray): IntArray = IntArray(b.size / 4).also { ByteBuffer.wrap(b).asIntBuffer().get(it) }
@@ -144,8 +160,12 @@ class SecureChannel(input: InputStream, output: OutputStream, private val code: 
  * behind, the encoder gets nothing; it then goes on with the newest frame.
  */
 class Pace(private val most: Int, private val now: () -> Long = System::nanoTime, private val hold: (Boolean) -> Unit, private val rate: (Int) -> Unit) {
-    private val sent = ArrayDeque<Long>()
+    private val sent = ArrayDeque<Pair<Int, Long>>()
     private var bits = most
+    private var limit = 3
+    private var quickest = Long.MAX_VALUE // trip, this second
+    private var second60 = 0 // frames in it
+    private var missing = 0
     private var held = 0L // since when, or 0
     private var heldFor = 0L
     private var second = now()
@@ -156,29 +176,51 @@ class Pace(private val most: Int, private val now: () -> Long = System::nanoTime
     private var trip = 0L
 
     @Synchronized
-    fun sending(size: Int) {
-        sent.addLast(now())
+    fun sending(size: Int, frame: Int = 0) {
+        sent.addLast(frame to now())
         frames++
+        second60++
         bytes += size
-        if (sent.size >= 3 && held == 0L) {
+        if (sent.size >= limit && held == 0L) {
             held = now()
             hold(true)
         }
         adjust()
     }
 
+    /** With a [frame]'s number all before it count as well. How long it was under way, in microseconds; 0: nothing was. */
     @Synchronized
-    fun arrived(): Long { // how long it was under way, in microseconds; 0: nothing was
-        val took = now() - (sent.removeFirstOrNull() ?: return 0)
+    fun arrived(frame: Int? = null): Long {
+        var at = 0L
+        if (frame == null) at = sent.removeFirstOrNull()?.second ?: 0
+        else while (sent.isNotEmpty() && sent.first().first <= frame) at = sent.removeFirst().second
+        if (at == 0L) return 0
+        val took = now() - at
         trip += took
         acks++
-        if (sent.size < 3 && held != 0L) {
-            heldFor += now() - held
-            held = 0L
-            hold(false)
-        }
+        quickest = minOf(quickest, took)
+        go()
         return took / 1000
     }
+
+    private fun go() {
+        if (sent.size >= limit || held == 0L) return
+        heldFor += now() - held
+        held = 0L
+        hold(false)
+    }
+
+    /** What was on its way is of no use any more. */
+    @Synchronized
+    fun lost() {
+        sent.clear()
+        missing += 20
+        go()
+    }
+
+    /** Pieces that had to go again. */
+    @Synchronized
+    fun again(pieces: Int) { missing += pieces }
 
     /** Fewer bits when the Wi-Fi cannot keep up, slowly more when it can. */
     private fun adjust() {
@@ -186,7 +228,13 @@ class Pace(private val most: Int, private val now: () -> Long = System::nanoTime
         if (t - second < 1_000_000_000) return
         val waited = heldFor + if (held != 0L) t - held else 0
         if (held != 0L) held = t
-        val want = if (waited > (t - second) / 5) bits * 7L / 10 else bits * 21L / 20
+        // A fast screen has more frames under way at once, without any of them being late
+        if (quickest != Long.MAX_VALUE) limit = (2 + Math.ceil(quickest.toDouble() * second60 / (t - second))).toInt().coerceIn(3, 8)
+        quickest = Long.MAX_VALUE
+        second60 = 0
+        val bad = missing > 40
+        missing = 0
+        val want = if (bad || waited > (t - second) / 5) bits * 7L / 10 else bits * 21L / 20
         val b = want.coerceIn(minOf(4_000_000, most).toLong(), most.toLong()).toInt()
         if (b != bits) rate(b)
         bits = b
@@ -327,7 +375,9 @@ class QuickWifi(c: Context) {
     init { locks.forEach { l -> runCatching { l.setReferenceCounted(false); l.acquire() } } }
 
     @Suppress("DEPRECATION")
-    val band = runCatching { c.applicationContext.getSystemService(WifiManager::class.java).connectionInfo.run { "Wi-Fi at $frequency MHz, $linkSpeed Mbit/s" } }.getOrDefault("Wi-Fi unknown")
+    private val now = runCatching { c.applicationContext.getSystemService(WifiManager::class.java).connectionInfo }.getOrNull()
+    val band = now?.run { "Wi-Fi at $frequency MHz, $linkSpeed Mbit/s" } ?: "Wi-Fi unknown"
+    val slow = now?.frequency in 2000..3000
     fun release() = locks.forEach { l -> runCatching { l.release() } }
 }
 
@@ -400,6 +450,9 @@ private class Speaker {
 object MirrorHost {
     val code = MutableStateFlow<String?>(null)
     val client = MutableStateFlow<Mode?>(null)
+    /** How many pictures a second the tablet can show. */
+    @Volatile var hz = 60
+        private set
     /** Where the time goes, while there is a tablet. */
     val timing = MutableStateFlow("")
     private var server: ServerSocket? = null
@@ -462,6 +515,7 @@ object MirrorHost {
     /** false: the client did not know the code. */
     private fun serve(app: Context, sock: Socket, code: String): Boolean {
         sock.tcpNoDelay = true
+        runCatching { sock.trafficClass = 0xC0 } // first in the Wi-Fi's queues
         sock.soTimeout = 10_000
         val ch = SecureChannel(sock.getInputStream(), sock.getOutputStream(), code, true, Pairs.tablets())
         val (type, body) = runCatching { ch.receive() }.getOrElse { return false }
@@ -471,6 +525,7 @@ object MirrorHost {
         val hello = SecureChannel.ints(body)
         val (w0, h0, mmw, mmh) = hello
         val new = hello.size > 4 // it says when frames arrive
+        hz = hello.getOrElse(6) { 60 }.coerceIn(60, if (Prefs.smooth) 120 else 60)
         if (new) ch.send(SecureChannel.WELCOME, if (ch.paired) ByteArray(0) else Pairs.newTablet())
         // Every pixel of the tablet if the encoder can, and H.265, which needs about half the bits
         val kinds = if (hello.size > 5 && hello[5] == 1) listOf(true, false) else listOf(false)
@@ -486,7 +541,7 @@ object MirrorHost {
             } ?: continue
             val wifi = QuickWifi(app)
             try {
-                show(sock, ch, enc, size.first, size.second, mmw, mmh, new, h265, wifi.band, new && hello[4] >= 3)
+                show(sock, ch, enc, size.first, size.second, mmw, mmh, new, h265, wifi, if (new) hello[4] else 0)
             } finally {
                 wifi.release()
                 live = null
@@ -498,6 +553,24 @@ object MirrorHost {
         return true
     }
 
+    /** Where the tablet's greeting comes from is where the video goes; null when none comes: it stays in the stream. */
+    private fun datagrams(sock: Socket, ch: SecureChannel): Pair<DatagramSocket, VideoSender>? {
+        val d = runCatching { DatagramSocket(0, sock.localAddress) }.getOrNull() ?: return null
+        ch.send(SecureChannel.PORT, SecureChannel.ints(d.localPort))
+        val b = DatagramPacket(ByteArray(200), 200)
+        val end = System.nanoTime() + 700_000_000
+        while (true) {
+            val left = (end - System.nanoTime()) / 1_000_000
+            if (left <= 0 || runCatching { d.soTimeout = left.toInt() + 1; b.length = 200; d.receive(b) }.isFailure) { d.close(); return null }
+            if (b.length < 10 || ch.unseal(SecureChannel.GREETING, ByteBuffer.wrap(b.data, 2, 8).long, b.data.copyOfRange(10, b.length)) == null) continue
+            runCatching { d.sendBufferSize = 1 shl 21; d.trafficClass = 0xA0 }
+            return d to VideoSender(d, b.socketAddress)
+        }
+    }
+
+    /** The Wi-Fi is on the slow band. */
+    val slow = MutableStateFlow(false)
+
     private fun configure(enc: MediaCodec, w0: Int, h0: Int, scale: Float, h265: Boolean, quick: Boolean): Pair<Int, Int> {
         // Encoders want even sizes
         val w = (w0 * scale).toInt().coerceAtLeast(64) and 1.inv()
@@ -505,7 +578,7 @@ object MirrorHost {
         val f = MediaFormat.createVideoFormat(videoType(h265), w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitRate(w, h, h265))
-            setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+            setInteger(MediaFormat.KEY_FRAME_RATE, hz)
             // Whole pictures are many times larger, and each would be a hiccup. Nothing gets lost
             // on the way, so the first is enough
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, -1)
@@ -514,7 +587,9 @@ object MirrorHost {
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             if (quick) {
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) // those wait for the frame after them
-                setInteger(MediaFormat.KEY_OPERATING_RATE, 120) // done in half a frame's time
+                setInteger(MediaFormat.KEY_OPERATING_RATE, 2 * hz) // done in half a frame's time
+                setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1) // a whole picture needs nothing before it
+                setInteger("vendor.qti-ext-enc-low-latency.enable", 1) // others ignore it
                 setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             }
         }
@@ -522,7 +597,8 @@ object MirrorHost {
         return w to h
     }
 
-    private fun bitRate(w: Int, h: Int, h265: Boolean) = (w * h * if (h265) 4 else 6).coerceIn(6_000_000, 40_000_000)
+    /** Twice the frames are more alike: they do not need twice the bits. */
+    private fun bitRate(w: Int, h: Int, h265: Boolean) = (w * h * (if (h265) 4L else 6L) * (60 + hz) / 120).coerceIn(6_000_000L, 60_000_000L).toInt()
 
     /** Sends the pointer's picture; not on the caller's thread, which draws Linux. */
     @Volatile private var sendSound: ((ByteArray) -> Unit)? = null
@@ -531,7 +607,9 @@ object MirrorHost {
     @Volatile private var sendCursor: (() -> Unit)? = null
     fun cursorChanged() { sendCursor?.invoke() }
 
-    private fun show(sock: Socket, ch: SecureChannel, enc: MediaCodec, w: Int, h: Int, mmw: Int, mmh: Int, new: Boolean, h265: Boolean, band: String, sound: Boolean) {
+    private fun show(sock: Socket, ch: SecureChannel, enc: MediaCodec, w: Int, h: Int, mmw: Int, mmh: Int, new: Boolean, h265: Boolean, wifi: QuickWifi, version: Int) {
+        val band = wifi.band
+        val sound = version >= 3
         val times = Timing()
         val pace = if (!new) null else Pace(bitRate(w, h, h265), hold = Native::hold) { b ->
             runCatching { enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, b) }) }
@@ -541,10 +619,14 @@ object MirrorHost {
         val surface = enc.createInputSurface()
         enc.start()
         ch.send(SecureChannel.SIZE, SecureChannel.ints(w, h, if (h265) 1 else 0))
+        val quick = if (version >= 4) datagrams(sock, ch) else null
+        var number = 0
+        slow.value = wifi.slow
+        Native.refresh(hz)
         client.value = Mode(w, h, mmw, mmh) // first: Engine looks at it after setting a size
-        Native.setSize(w, h, mmw, mmh)
+        Engine.size(Mode(w, h, mmw, mmh))
         Native.setSurface(Native.ENCODER, surface)
-        Engine.log("mirror: ${w}x$h with ${enc.name}, $band")
+        Engine.log("mirror: ${w}x$h at $hz Hz with ${enc.name}, ${if (quick != null) "datagrams" else "a stream"}, $band")
         if (new) {
             sendCursor = {
                 runCatching { cursors.execute { runCatching { ch.send(SecureChannel.CURSOR, Native.cursor()?.let { SecureChannel.ints(*it) } ?: ByteArray(0)) } } }
@@ -573,10 +655,11 @@ object MirrorHost {
                     ByteBuffer.wrap(out).putInt(info.flags)
                     enc.getOutputBuffer(i)!!.apply { position(info.offset) }.get(out, 4, info.size)
                     enc.releaseOutputBuffer(i, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) pace?.sending(info.size)
+                    val n = number++
+                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) pace?.sending(info.size, n)
                     val drawn = info.presentationTimeUs
                     val ready = System.nanoTime() / 1000
-                    ch.send(SecureChannel.VIDEO, out)
+                    if (quick != null) quick.second.send(n, ch.seal(SecureChannel.FRAME, n.toLong(), out)) else ch.send(SecureChannel.VIDEO, out)
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) times.sent(ready - drawn, System.nanoTime() / 1000 - ready, out.size)
                     times.report()?.let { timing.value = "$it\n${w}x$h, ${enc.name}, $band" }
                     pace?.report()?.let { Engine.log("mirror: $it") }
@@ -588,8 +671,15 @@ object MirrorHost {
                 while (true) {
                     val (t, b) = ch.receive()
                     val v = SecureChannel.ints(b)
-                    if (t == SecureChannel.ACK) {
-                        pace?.arrived()?.let { if (it > 0) times.arrived(it, v.firstOrNull() ?: 0) }
+                    if (t == SecureChannel.MISSING) {
+                        pace?.again(v.size)
+                        quick?.second?.again(v[0], v.drop(1))
+                    } else if (t == SecureChannel.ANEW) {
+                        pace?.lost()
+                        enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+                        Native.again() // even if nothing moves
+                    } else if (t == SecureChannel.ACK) {
+                        pace?.arrived(v.getOrNull(1))?.let { if (it > 0) times.arrived(it, v.firstOrNull() ?: 0) }
                     } else {
                         if (t == SecureChannel.POINTER) Native.bare(true) // the tablet draws it, without the video's delay
                         input.take(t, v)
@@ -599,6 +689,8 @@ object MirrorHost {
             sock.close()
             video.join()
         }
+        quick?.first?.close()
+        Native.refresh(App.app.ownHz())
         timing.value = ""
         sendCursor = null
         cursors.shutdownNow()
@@ -621,6 +713,7 @@ class MirrorClient(
     private val phone: String?,
     private val mode: Mode,
     private val surface: Surface,
+    private val hz: Int = 60,
     private val onCursor: (IntArray?) -> Unit = {},
     private val onEnd: (String?) -> Unit,
 ) : InputSink {
@@ -636,13 +729,15 @@ class MirrorClient(
         var dec: MediaCodec? = null
         var show: Thread? = null
         var speaker: Speaker? = null
+        var beside: DatagramSocket? = null
         val r = runCatching {
             sock.tcpNoDelay = true
+            runCatching { sock.trafficClass = 0xC0 }
             sock.connect(java.net.InetSocketAddress(address, port), 8000)
             val c = SecureChannel(sock.getInputStream(), sock.getOutputStream(), code, false, listOfNotNull(key))
             met = true
             c.send(SecureChannel.HELLO, SecureChannel.ints(mode.w, mode.h, mode.mmW, mode.mmH, SecureChannel.VERSION,
-                if (hasHardware(MediaFormat.MIMETYPE_VIDEO_HEVC, false)) 1 else 0))
+                if (hasHardware(MediaFormat.MIMETYPE_VIDEO_HEVC, false)) 1 else 0, hz))
             while (true) {
                 val (t, b) = c.receive()
                 welcome = true
@@ -659,13 +754,10 @@ class MirrorClient(
                     ch = c
                     shown = true
                 } else if (t == SecureChannel.VIDEO) {
+                    if (feed(dec ?: continue, b)) post(SecureChannel.ACK, decodeUs)
+                } else if (t == SecureChannel.PORT) {
                     val d = dec ?: continue
-                    var i = d.dequeueInputBuffer(100_000)
-                    while (i < 0) i = d.dequeueInputBuffer(100_000)
-                    d.getInputBuffer(i)!!.apply { clear(); put(b, 4, b.size - 4) }
-                    val config = ByteBuffer.wrap(b).int and MediaCodec.BUFFER_FLAG_CODEC_CONFIG
-                    d.queueInputBuffer(i, 0, b.size - 4, System.nanoTime() / 1000, config)
-                    if (config == 0) post(SecureChannel.ACK, decodeUs)
+                    beside = datagrams(c, d, SecureChannel.ints(b)[0])
                 } else if (t == SecureChannel.SOUND) {
                     (speaker ?: Speaker().also { speaker = it }).play(b)
                 } else if (t == SecureChannel.CURSOR) {
@@ -676,6 +768,7 @@ class MirrorClient(
         ch = null
         done = true
         speaker?.close()
+        beside?.close()
         show?.join()
         runCatching { dec?.stop() }
         dec?.release()
@@ -691,6 +784,45 @@ class MirrorClient(
 
     @Volatile private var done = false
 
+    /** true: a picture, not only what the decoder has to know. */
+    private fun feed(d: MediaCodec, b: ByteArray): Boolean {
+        var i = d.dequeueInputBuffer(100_000)
+        while (i < 0) i = d.dequeueInputBuffer(100_000)
+        d.getInputBuffer(i)!!.apply { clear(); put(b, 4, b.size - 4) }
+        val config = ByteBuffer.wrap(b).int and MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+        d.queueInputBuffer(i, 0, b.size - 4, System.nanoTime() / 1000, config)
+        return config == 0
+    }
+
+    private fun datagrams(c: SecureChannel, d: MediaCodec, port: Int): DatagramSocket {
+        val s = DatagramSocket()
+        runCatching { s.receiveBufferSize = 1 shl 22 }
+        s.connect(address, port)
+        val r = VideoReceiver(s,
+            deliver = { n, sealed ->
+                val b = c.unseal(SecureChannel.FRAME, n.toLong(), sealed)
+                if (b != null && feed(d, b)) post(SecureChannel.ACK, decodeUs, n)
+                b != null
+            },
+            startsAnew = { n, sealed -> c.unseal(SecureChannel.FRAME, n.toLong(), sealed)?.let { ByteBuffer.wrap(it).int and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0 } ?: false },
+            ask = { n, pieces -> post(SecureChannel.MISSING, n, *pieces.toIntArray()) },
+            askAnew = { post(SecureChannel.ANEW) },
+        )
+        thread(name = "mirror-packets", priority = Thread.MAX_PRIORITY) {
+            runCatching { r.run() }.onFailure { if (!done) { Engine.log("mirror: $it"); runCatching { sock.close() } } }
+        }
+        thread(name = "mirror-greeting") {
+            for (n in 1L..20) {
+                if (done || r.came) break
+                val g = c.seal(SecureChannel.GREETING, n, "hello".toByteArray())
+                val b = ByteBuffer.allocate(10 + g.size).put("SH".toByteArray()).putLong(n).put(g).array()
+                runCatching { s.send(DatagramPacket(b, b.size)) }
+                Thread.sleep(40)
+            }
+        }
+        return s
+    }
+
     /** How much larger this screen is than the video. */
     @Volatile var scale = 1f
         private set
@@ -700,7 +832,7 @@ class MirrorClient(
         if (quick) {
             f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             f.setInteger(MediaFormat.KEY_PRIORITY, 0)
-            f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+            f.setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(120, 2 * hz))
             // What chip makers called it before Android had a name for it; the others ignore it
             f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
             f.setInteger("vendor.qti-ext-dec-picture-order.enable", 1)

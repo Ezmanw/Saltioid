@@ -1,7 +1,7 @@
 #!/bin/sh
 # Collects everything native into app/src/main/jniLibs/arm64-v8a.
 # usage: build.sh <Chlorioid tree>, built before with its kernel/build.sh
-# (PRODUCT=desktop), gpu/build-virgl.sh and gpu/build-mesa.sh.
+# (PRODUCT=desktop and PRODUCT=android), gpu/build-virgl.sh and gpu/build-mesa.sh.
 set -e
 C=$(cd "$1" && pwd); cd "$(dirname "$0")"
 g=$C/gpu L=$g/third_party/libvhost-user s=$g/third_party/libslirp V=$g/out/virgl
@@ -24,5 +24,7 @@ $NDK/llvm-strip "$o"/libEGL_sodioid.so "$o"/libgallium-*.so
 # Android only runs programs that were installed as libraries
 cp "$C/kernel/out/linux" "$o/liblinux.so"
 cp "$C/kernel/out/stub_exe" "$o/libumlstub.so"
+cp "$C/kernel/out/linux-android" "$o/libandroidlinux.so"
+cp "$C/kernel/out/stub_exe-android" "$o/libandroidstub.so"
 [ ! -f ../guest/out/initramfs.img ] || cp ../guest/out/initramfs.img ../app/src/main/assets/
 ls -l "$o"

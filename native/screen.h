@@ -19,6 +19,8 @@ void screen_attach(enum screen_out out, ANativeWindow *win);
  * newest frame), and leave the pointer out when the other end draws its own */
 void screen_hold(bool on);
 void screen_bare(bool on);
+/* The encoder gets the last picture once more */
+void screen_again(void);
 /* The pointer's image, premultiplied 0xAARRGGBB, to free(); NULL: hidden, or part of the frame */
 uint32_t *screen_cursor(uint32_t *w, uint32_t *h, uint32_t *hot_x, uint32_t *hot_y);
 unsigned long screen_frames(void);

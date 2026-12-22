@@ -10,7 +10,7 @@
 static struct {
 	pthread_mutex_t lock;
 	pthread_cond_t wake;
-	bool up, playing, elsewhere, broken;
+	bool up, playing, elsewhere, broken, recording, allowed, deaf;
 	void (*log)(const char *msg);
 	void (*away)(const int16_t *s, int frames);
 } S = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER };
@@ -29,10 +29,18 @@ static aaudio_data_callback_result_t pull(AAudioStream *s, void *ctx, void *data
 	return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
+static aaudio_data_callback_result_t push(AAudioStream *s, void *ctx, void *data, int32_t frames)
+{
+	snd_push(data, frames);
+	return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+static void lost_mic(AAudioStream *s, void *ctx, aaudio_result_t why) { set(&S.deaf, true); }
+
 /* The headphones came out, say: Android wants a new stream for the new place */
 static void lost(AAudioStream *s, void *ctx, aaudio_result_t why) { set(&S.broken, true); }
 
-static AAudioStream *open_output(void)
+static AAudioStream *open_stream(bool mic)
 {
 	AAudioStreamBuilder *b;
 	AAudioStream *s = NULL;
@@ -41,12 +49,18 @@ static AAudioStream *open_output(void)
 	if (r != AAUDIO_OK)
 		return NULL;
 	AAudioStreamBuilder_setSampleRate(b, SND_RATE);
-	AAudioStreamBuilder_setChannelCount(b, SND_CHANNELS);
+	AAudioStreamBuilder_setChannelCount(b, mic ? 1 : SND_CHANNELS);
 	AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
 	AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-	AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
-	AAudioStreamBuilder_setDataCallback(b, pull, NULL);
-	AAudioStreamBuilder_setErrorCallback(b, lost, NULL);
+	if (mic) {
+		AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_INPUT);
+		/* without the echo of what Linux plays, for calls */
+		AAudioStreamBuilder_setInputPreset(b, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+	} else {
+		AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA);
+	}
+	AAudioStreamBuilder_setDataCallback(b, mic ? push : pull, NULL);
+	AAudioStreamBuilder_setErrorCallback(b, mic ? lost_mic : lost, NULL);
 	r = AAudioStreamBuilder_openStream(b, &s);
 	AAudioStreamBuilder_delete(b);
 	if (r == AAUDIO_OK) {
@@ -57,7 +71,7 @@ static AAudioStream *open_output(void)
 	if (r != AAUDIO_OK) {
 		char m[100];
 
-		snprintf(m, sizeof(m), "sound: %s", AAudio_convertResultToText(r));
+		snprintf(m, sizeof(m), "%s: %s", mic ? "microphone" : "sound", AAudio_convertResultToText(r));
 		S.log(m);
 		if (s)
 			AAudioStream_close(s);
@@ -66,35 +80,39 @@ static AAudioStream *open_output(void)
 	return s;
 }
 
+/* Opens and closes one of the two as wanted. Returns true if it had to let go of the lock */
+static bool tend(AAudioStream **s, bool *tried, bool want, bool *broken, bool mic)
+{
+	bool lost = *broken;
+
+	*broken = false;
+	if (lost || !want)
+		*tried = false;
+	if (*s ? want && !lost : !want || *tried)
+		return false;
+	pthread_mutex_unlock(&S.lock);
+	if (*s) {
+		AAudioStream_requestStop(*s);
+		AAudioStream_close(*s);
+		*s = NULL;
+	} else {
+		*s = open_stream(mic);
+		*tried = true;
+	}
+	pthread_mutex_lock(&S.lock);
+	return true;
+}
+
 static void *thread(void *unused)
 {
-	AAudioStream *s = NULL;
-	bool tried = false;	/* once for each time the guest plays */
+	AAudioStream *out = NULL, *in = NULL;
+	bool tried_out = false, tried_in = false;	/* once for each time the guest plays or records */
 
 	pthread_mutex_lock(&S.lock);
 	for (;;) {
-		bool want = S.playing && !S.elsewhere, broken = S.broken;
-
-		S.broken = false;
-		if (broken)
-			tried = false;
-		if (!want)
-			tried = false;
-		if (s && (!want || broken)) {
-			pthread_mutex_unlock(&S.lock);
-			AAudioStream_requestStop(s);
-			AAudioStream_close(s);
-			s = NULL;
-			pthread_mutex_lock(&S.lock);
+		if (tend(&out, &tried_out, S.playing && !S.elsewhere, &S.broken, false) |
+		    tend(&in, &tried_in, S.recording && S.allowed, &S.deaf, true))
 			continue;
-		}
-		if (!s && want && !tried) {
-			pthread_mutex_unlock(&S.lock);
-			s = open_output();
-			tried = true;
-			pthread_mutex_lock(&S.lock);
-			continue;
-		}
 		pthread_cond_wait(&S.wake, &S.lock);
 	}
 	return NULL;
@@ -113,6 +131,10 @@ static void heard(const int16_t *s, int frames)
 		S.away(s, frames);
 }
 
+static void listening(bool on) { set(&S.recording, on); }
+
+void sound_mic(bool on) { set(&S.allowed, on); }
+
 void sound_elsewhere(bool on) { set(&S.elsewhere, on); }
 
 int sound_start(const char *path, void (*log)(const char *msg), void (*away)(const int16_t *s, int frames))
@@ -123,5 +145,5 @@ int sound_start(const char *path, void (*log)(const char *msg), void (*away)(con
 	S.away = away;
 	if (!S.up && !pthread_create(&t, NULL, thread, NULL))
 		S.up = true;
-	return snd_start(path, log, running, heard);
+	return snd_start(path, log, running, heard, listening);
 }

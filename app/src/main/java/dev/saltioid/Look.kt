@@ -104,6 +104,7 @@ object Pics {
     val Memory = pic("memory", "M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z")
     val Bolt = pic("bolt", "M11 21h-1l1-7H7.5c-.58 0-.57-.32-.38-.66.19-.34.05-.08.07-.12C8.48 10.94 10.42 7.54 13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15C12.96 17.55 11 21 11 21z")
     val Power = pic("power", "M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42C17.99 7.86 19 9.81 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17C4.23 6.82 3 9.26 3 12c0 4.97 4.03 9 9 9s9-4.03 9-9c0-2.74-1.23-5.18-3.17-6.83z")
+    val Mic = pic("mic", "M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z")
     val Eye = pic("eye", "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z")
     val Copy = pic("copy", "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z")
 }
@@ -345,6 +346,7 @@ fun explain(why: String): Pair<String, String> = when {
         "Android closed Linux" to "It ran short of memory or allows too few programs. Give Linux less memory in Settings, close other apps, and turn on \"Disable child process restrictions\" in Developer options."
     Regex("online|download|package lists|does not answer|checksum", RegexOption.IGNORE_CASE).containsMatchIn(why) && !why.startsWith("Linux does") ->
         "The download did not work" to "Check that this device is online, best on Wi-Fi and without a VPN, then try again."
+    why.startsWith("Not on Wi-Fi") -> "Waiting for Wi-Fi" to "What has come so far is kept: the download goes on from there. Or allow mobile data when you install it."
     why.contains("No space", true) || why.contains("disk", true) -> "There is a problem with the disk" to "Check that this device has a few GB free, then try again."
     why.contains("packages", true) -> "Some packages could not be installed" to "Often the distribution's servers are being updated. Try again in a while, or pick another desktop."
     else -> "Linux stopped" to "Try again. If it keeps happening, copy the details and send them along."

@@ -22,7 +22,7 @@ out/apk/sbin/apk.static --arch aarch64 --root out/root -X $m/$alpine/main -X $m/
 # --no-scripts leaves busybox without its other names: init makes them
 mkdir -p out/root/proc out/root/sys out/root/dev out/root/tmp out/root/root
 install -m 755 init out/root/init
-install -m 755 install.sh setup.sh session repair renderer desktop out/agent out/root/saltioid/
+install -m 755 install.sh setup.sh session packages.sh add clip repair renderer desktop out/agent out/root/saltioid/
 install -m 644 saltioid.pam saltioid-agent.service out/root/saltioid/
 [ -z "$EXTRA_CA" ] || cp "$EXTRA_CA" out/root/saltioid/ca.crt	# tests behind a proxy
 (cd out/root && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -9) > out/initramfs.img

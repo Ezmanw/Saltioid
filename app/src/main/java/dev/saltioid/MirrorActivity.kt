@@ -44,7 +44,8 @@ class MirrorActivity : ComponentActivity() {
                     val d = resources.displayMetrics
                     m.copy(mmW = (m.w / d.xdpi * 25.4f).toInt(), mmH = (m.h / d.ydpi * 25.4f).toInt())
                 }
-                client = MirrorClient(address, intent.getIntExtra("port", 0), intent.getStringExtra("code")!!, intent.getStringExtra("phone"), mode, h.surface, ::showCursor) { why ->
+                client = MirrorClient(address, intent.getIntExtra("port", 0), intent.getStringExtra("code")!!, intent.getStringExtra("phone"), mode, h.surface,
+                    (runCatching { display?.supportedModes?.maxOfOrNull { it.refreshRate } }.getOrNull() ?: 60f).toInt(), ::showCursor) { why ->
                     runOnUiThread {
                         if (why != null) Toast.makeText(this@MirrorActivity, why, Toast.LENGTH_LONG).show()
                         finish()

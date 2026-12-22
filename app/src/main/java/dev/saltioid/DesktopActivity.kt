@@ -3,8 +3,13 @@ package dev.saltioid
 import android.app.Activity
 import android.app.Presentation
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Resources
 import android.graphics.Rect
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.display.DeviceProductInfo
 import android.hardware.display.DisplayManager
 import android.os.Bundle
@@ -64,6 +69,21 @@ fun Context.screenMode(): Mode {
     val b = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
     val m = resources.displayMetrics
     return Mode(b.width(), b.height(), (b.width() / m.xdpi * 25.4f).toInt(), (b.height() / m.ydpi * 25.4f).toInt())
+}
+
+/** How many pictures a second the screen Linux is on can show, as far as it is worth the power. */
+fun Context.linuxHz(): Int {
+    if (!Prefs.smooth) return 60
+    MirrorHost.client.value?.let { return MirrorHost.hz }
+    return ownHz()
+}
+
+/** The same without a tablet. */
+fun Context.ownHz(): Int {
+    if (!Prefs.smooth) return 60
+    val d = Outside.find(this)?.takeIf { Outside.wanted.value ?: Outside.isMonitor(it) }
+        ?: getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY) ?: return 60
+    return d.supportedModes.maxOf { it.refreshRate }.roundToInt().coerceIn(60, 120)
 }
 
 /** The size of whatever Linux is on, now: a tablet, a monitor or this screen. */
@@ -167,6 +187,10 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         root = FrameLayout(this)
         setContentView(root)
         goFullscreen()
+        if (Prefs.smooth) window.attributes = window.attributes.apply {
+            preferredRefreshRate = runCatching { display?.supportedModes?.maxOfOrNull { it.refreshRate } }.getOrNull() ?: 0f
+        }
+        if (Engine.android) holdStill()
         if (savedInstanceState == null) waitForPicture()
         displays.registerDisplayListener(this, null)
         lifecycleScope.launch { Outside.wanted.collect { arrange() } }
@@ -178,7 +202,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
                 fold()
             }
         }
-        lifecycleScope.launch {
+        if (!Engine.android) lifecycleScope.launch {
             var drawn: String? = null
             var n = 0
             while (true) { // logged out, or the desktop crashed
@@ -258,7 +282,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
 
     /** Linux takes the part above the hinge as its whole screen, or all of it. */
     private fun fold() {
-        val h = hinge.takeIf { elsewhere == false }
+        val h = hinge.takeIf { elsewhere == false && !Engine.android } // Android has a keyboard, and one size
         val screen = root.getChildAt(0) ?: return
         deck?.let(root::removeView)
         deck = null
@@ -273,7 +297,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {
                 Native.setSurface(Native.PHONE, h.surface)
                 val m = resources.displayMetrics
-                Native.setSize(w, hh, (w / m.xdpi * 25.4f).toInt(), (hh / m.ydpi * 25.4f).toInt())
+                Engine.size(Mode(w, hh, (w / m.xdpi * 25.4f).toInt(), (hh / m.ydpi * 25.4f).toInt()))
             }
             override fun surfaceDestroyed(h: SurfaceHolder) = Native.setSurface(Native.PHONE, null)
         })
@@ -297,6 +321,11 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
     /** Linux gets every key but volume, mute and the like. */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
         if (typist.type(e)) return true
+        val volume = when (e.keyCode) { KeyEvent.KEYCODE_VOLUME_UP -> Keys.VOLUME_UP; KeyEvent.KEYCODE_VOLUME_DOWN -> Keys.VOLUME_DOWN; else -> 0 }
+        if (volume != 0 && Engine.android) {
+            if (e.repeatCount == 0) Native.key(volume, e.action == KeyEvent.ACTION_DOWN)
+            return true
+        }
         if (e.keyCode == KeyEvent.KEYCODE_BACK && e.source and android.view.InputDevice.SOURCE_KEYBOARD == 0) {
             if (e.repeatCount == 0) Native.key(Keys.BACK, e.action == KeyEvent.ACTION_DOWN)
             return true
@@ -308,6 +337,44 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         super.onWindowFocusChanged(has)
         grabSuperKey(has)
         if (!has) typist.releaseAll()
+        if (has) Bridge.toGuest() else Bridge.fromGuest()
+    }
+
+    // ---- an Android guest ----
+
+    /** Android guests turn their own picture: they are told how this device is held. */
+    private fun holdStill() {
+        val (w, h) = guestPicture().let { if (it.first > 0) it else androidMode().run { this.w to this.h } }
+        requestedOrientation = if (h >= w) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        val m = getSystemService(SensorManager::class.java)
+        val hinge = m.getDefaultSensor(Sensor.TYPE_HINGE_ANGLE) ?: return
+        val l = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                angle = e.values[0]
+                if (hidden) shut()
+            }
+            override fun onAccuracyChanged(s: Sensor, a: Int) = Unit
+        }
+        lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onStart(o: androidx.lifecycle.LifecycleOwner) {
+                hidden = false
+                m.registerListener(l, hinge, SensorManager.SENSOR_DELAY_NORMAL)
+                if (isShut) Bridge.android?.folded(false)
+                isShut = false
+            }
+            override fun onStop(o: androidx.lifecycle.LifecycleOwner) { hidden = true; shut() }
+            override fun onDestroy(o: androidx.lifecycle.LifecycleOwner) = m.unregisterListener(l)
+        })
+    }
+
+    private var angle = 180f
+    private var hidden = false
+    private var isShut = false
+
+    private fun shut() {
+        if (isShut || angle >= 20) return
+        isShut = true
+        Bridge.android?.folded(true)
     }
 }
 
@@ -320,7 +387,7 @@ private class Monitor(context: Context, display: Display) : Presentation(context
             override fun surfaceCreated(h: SurfaceHolder) = Unit
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {
                 Native.setSurface(Native.MONITOR, h.surface)
-                Native.setSize(w, hh, 0, 0)
+                Engine.size(Mode(w, hh, 0, 0))
             }
             override fun surfaceDestroyed(h: SurfaceHolder) = Native.setSurface(Native.MONITOR, null)
         })
@@ -338,6 +405,8 @@ private fun Touchpad(pad: View, onKeyboard: () -> Unit, onHere: () -> Unit, onCl
             Text("Linux is on the other screen. Tap to click, two fingers to scroll or right-click, tap and hold to drag.")
             val timing by MirrorHost.timing.collectAsState()
             val logs by Engine.logs.collectAsState()
+            val slow by MirrorHost.slow.collectAsState()
+            if (slow && timing.isNotEmpty()) Text("This Wi-Fi is on 2.4 GHz. On 5 or 6 GHz the tablet lags far less.", color = MaterialTheme.colorScheme.error)
             if (timing.isNotEmpty()) {
                 val screen = remember(logs) { logs.lastOrNull { "screen: " in it && "per frame" in it }?.substringAfter("screen: ") }
                 Text(listOfNotNull(timing, screen).joinToString("\n"), style = MaterialTheme.typography.bodySmall)

@@ -112,7 +112,7 @@ class AppTest {
             .writeText("""{"name":"Debian 13 · Phosh","distro":"debian","desktop":"phosh","user":"u","ready":true}""")
         val s = Systems(c)
         assertEquals("Debian 13", s.list.value.single().name)
-        s.markReady(s.create(DISTROS[0], DESKTOPS[0], "u", 1).id)
+        s.markReady(s.create(DISTROS[1], "phosh", "u", 1).id)
         s.rename("old", "  Couch ")
         s.rename("old", " ")
         assertEquals(setOf("Couch", "Debian 13 (2)"), Systems(c).list.value.map { it.name }.toSet())
