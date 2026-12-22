@@ -1,0 +1,25 @@
+# Publishes release/Saltioid.apk as a GitHub release when release/TAG changes on main.
+# The APK is built and signed outside of GitHub: the signing key is not in this repository.
+name: Release
+on:
+  push:
+    branches: [main]
+    paths: [release/TAG]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the APK
+        run: cd release && sha256sum -c Saltioid.apk.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(cat release/TAG)
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          cp release/Saltioid.apk "Saltioid-$version.apk"
+          gh release create "$tag" "Saltioid-$version.apk" --target "$GITHUB_SHA" --title "Saltioid $version" --notes-file release/NOTES.md

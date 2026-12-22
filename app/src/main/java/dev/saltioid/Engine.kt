@@ -221,6 +221,7 @@ object Engine {
             return EngineService.stop(c)
         }
         Native.setSize(mode.w, mode.h, mode.mmW, mode.mmH)
+        MirrorHost.client.value?.run { Native.setSize(w, h, mmW, mmH) } // it came in the meantime
         val p = runCatching { kernel(c, id, "boot", memory(c), true) }.getOrElse {
             state.value = State.Failed(id, "Linux did not start: ${it.message}")
             unstick(c)

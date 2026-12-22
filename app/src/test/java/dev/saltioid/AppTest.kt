@@ -484,4 +484,19 @@ class AppTest {
         assertEquals("inside the system only", listOf("etc", "home"), talk("LIST", "/../..") { it.entries() }.map { it.name }.sorted())
         dir.deleteRecursively()
     }
+
+    @Test fun aTabletThatIsTheScreenDecidesTheSize() {
+        val c = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        val phone = c.linuxMode()
+        try {
+            MirrorHost.client.value = Mode(2560, 1600, 236, 148)
+            assertEquals(Mode(2560, 1600, 236, 148), c.linuxMode())
+            // no camera, no round corners, and room for more than on a phone
+            assertEquals(listOf("2560 1600 236 148 0 2"), c.panel())
+            assertEquals(listOf("1080 2400 68 151 0 3"), panelOf(Mode(1080, 2400, 68, 151)))
+        } finally {
+            MirrorHost.client.value = null
+        }
+        assertEquals(phone, c.linuxMode())
+    }
 }

@@ -25,6 +25,7 @@ Android may stop apps with many processes; the app says so when it applies and h
 ## Known problems
 
 - It can be laggy. Each finished frame is copied once from the GPU through memory.
+- Parts of Chromium's window can be green when Linux is shown on the phone itself. Not on a tablet.
 - No sound. The battery shows as unknown.
 
 ## Build

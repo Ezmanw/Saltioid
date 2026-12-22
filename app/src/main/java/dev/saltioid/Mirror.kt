@@ -417,9 +417,9 @@ object MirrorHost {
         val surface = enc.createInputSurface()
         enc.start()
         ch.send(SecureChannel.SIZE, SecureChannel.ints(w, h, if (h265) 1 else 0))
+        client.value = Mode(w, h, mmw, mmh) // first: Engine looks at it after setting a size
         Native.setSize(w, h, mmw, mmh)
         Native.setSurface(Native.ENCODER, surface)
-        client.value = Mode(w, h, mmw, mmh)
         Engine.log("mirror: ${w}x$h with ${enc.name}")
         if (new) {
             sendCursor = {

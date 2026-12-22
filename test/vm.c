@@ -9,6 +9,7 @@
  *   ctl <words>        a request to the agent, "\" for a line break
  *   shell <user> <password> <command>    in a terminal
  *   key <code> | tap <x> <y> (0..32767) | mouse <dx> <dy> | size <w> <h>
+ *   sizes <w> <h> <us>  that size, and so soon after it 2560x1600
  *   frame              write the display to /dev/vdb
  *   anything after ">" goes to the guest's console
  */
@@ -390,6 +391,11 @@ int main(void)
 			input_mouse(x, y);
 		} else if (sscanf(l, "point %d %d %d", &x, &y, &b) == 3) {
 			input_pointer(x, y, b);
+		} else if (sscanf(l, "sizes %d %d %d", &x, &y, &b) == 3) {
+			/* one while Linux takes the other, b microseconds apart, tablet last */
+			gpu_set_size(x, y, 0, 0);
+			usleep(b);
+			gpu_set_size(2560, 1600, 0, 0);
 		} else if (sscanf(l, "size %d %d", &x, &y) == 2) {
 			gpu_set_size(x, y, 0, 0);
 		}

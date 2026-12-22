@@ -4,6 +4,7 @@ native/out/
 app/src/main/jniLibs/
 app/src/main/assets/initramfs.img
 *.apk
+!release/Saltioid.apk
 .gradle/
 build/
 local.properties

@@ -128,7 +128,7 @@ fun Root() {
         }
         else -> {
             val sys = ready.find { it.id == current } ?: ready.last()
-            LaunchedEffect(sys.id) { Engine.boot(c.applicationContext, sys.id, c.screenMode()) }
+            LaunchedEffect(sys.id) { Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }
             LoginScreen(sys, ready, s, { current = it }, { page = Page.Distro }, { page = Page.Mirror }, { page = Page.Settings })
         }
     }
@@ -299,6 +299,8 @@ fun LoginScreen(
         if (session.id == "terminal") { terminal = true; return }
         busy = true
         scope.launch {
+            // A desktop must start at the size of the screen it is for, not find out later
+            c.linuxMode().run { Native.setSize(w, h, mmW, mmH) }
             error = Engine.login(sys.user, password, session.id, (c as? Activity)?.panel().orEmpty())
             busy = false
             if (error == null) {
@@ -316,9 +318,9 @@ fun LoginScreen(
         when {
             state is State.Failed && state.id == sys.id -> {
                 Problem(state.why)
-                FilledTonalButton({ Engine.boot(c.applicationContext, sys.id, c.screenMode()) }) { Text("Start again") }
+                FilledTonalButton({ Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }) { Text("Start again") }
             }
-            state is State.Off -> FilledTonalButton({ Engine.boot(c.applicationContext, sys.id, c.screenMode()) }) { Text("Start Linux") }
+            state is State.Off -> FilledTonalButton({ Engine.boot(c.applicationContext, sys.id, c.linuxMode()) }) { Text("Start Linux") }
             ready == null -> {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text("Starting Linux")

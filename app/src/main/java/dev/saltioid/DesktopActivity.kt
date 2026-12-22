@@ -62,6 +62,11 @@ fun Context.screenMode(): Mode {
     return Mode(b.width(), b.height(), (b.width() / m.xdpi * 25.4f).toInt(), (b.height() / m.ydpi * 25.4f).toInt())
 }
 
+/** The size of whatever Linux is on, now: a tablet, a monitor or this screen. */
+fun Context.linuxMode(): Mode = MirrorHost.client.value
+    ?: Outside.find(this)?.takeIf { Outside.wanted.value ?: Outside.isMonitor(it) }?.mode?.run { Mode(physicalWidth, physicalHeight, 0, 0) }
+    ?: screenMode()
+
 /** Where [r] is with the phone upright, when it is turned by [rotation] and [w] x [h]: Phosh wants to know it that way. */
 fun upright(r: IntArray, rotation: Int, w: Int, h: Int): IntArray {
     val (x, y, rw, rh) = r
@@ -73,8 +78,16 @@ fun upright(r: IntArray, rotation: Int, w: Int, h: Int): IntArray {
     }
 }
 
+/** Of a tablet that is the screen: all Linux needs to know, as this phone's camera and corners are not on it. */
+fun panelOf(m: Mode): List<String> {
+    // Android calls it a tablet from 600 dp on; here only its size in mm says so
+    val across = if (minOf(m.mmW, m.mmH) >= 100) 720 else 360
+    return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} 0 ${(minOf(m.w, m.h).toFloat() / across).roundToInt().coerceAtLeast(1)}")
+}
+
 /** The camera and the round corners, for the desktop: "w h mmw mmh radius scale" and a line for each cutout, "x y w h". */
 fun Activity.panel(): List<String> {
+    MirrorHost.client.value?.let { return panelOf(it) }
     val m = screenMode()
     val d = display
     val monitor = Outside.find(this)?.takeIf { Outside.wanted.value ?: Outside.isMonitor(it) }
@@ -82,7 +95,7 @@ fun Activity.panel(): List<String> {
     // Phosh is drawn for 360 across; tablets have room for more
     val across = if (resources.configuration.smallestScreenWidthDp >= 600) 720 else 360
     val scale = (minOf(m.w, m.h).toFloat() / across).roundToInt().coerceAtLeast(1)
-    if (d == null || MirrorHost.client.value != null) return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} 0 $scale")
+    if (d == null) return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} 0 $scale")
     val radius = d.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
     val turned = d.rotation == Surface.ROTATION_90 || d.rotation == Surface.ROTATION_270
     val size = if (turned) "${m.h} ${m.w} ${m.mmH} ${m.mmW}" else "${m.w} ${m.h} ${m.mmW} ${m.mmH}"
