@@ -9,14 +9,16 @@ die() { echo "@@ ERR $*"; exit 1; }
 
 if [ -z "$distro" ]; then
 	stty -echo 2>/dev/null
-	echo "@@ READY"
-	while read -r line; do
-		[ "$line" = go ] && break
-		k=${line%%=*} v=$(printf %s "${line#*=}" | base64 -d)
-		case $k in
-		distro|desktop|user|password|hostname|timezone|proxy) export "$k=$v" ;;
-		*) echo "Ignored: $(printf %.12s "$k" | od -An -c | head -n 1)" ;;
-		esac
+	for i in 1 2 3 4 5; do	# ask again if the console lost something
+		echo "@@ READY"
+		while read -r line; do
+			[ "$line" = go ] && break
+			k=${line%%=*} v=$(printf %s "${line#*=}" | base64 -d 2>/dev/null)
+			case $k in
+			distro|desktop|user|password|hostname|timezone|proxy) export "$k=$v" ;;
+			esac
+		done
+		[ -n "$distro" ] && [ -n "$desktop" ] && [ -n "$user" ] && [ -n "$password" ] && break
 	done
 fi
 case $user in ''|root|*[!a-z0-9_-]*|[!a-z]*) die "The user name must be lower-case letters and digits" ;; esac
@@ -46,7 +48,7 @@ deb:plasma) pk="plasma-desktop plasma-workspace kwin-wayland konsole dolphin pla
 deb:plasma-mobile) pk="plasma-mobile plasma-workspace kwin-wayland konsole dolphin systemsettings" ;;
 deb:xfce) pk="xfce4 xfce4-terminal labwc" ;;
 deb:sway) pk="sway foot wmenu" ;;
-rpm:phosh) pk="phosh phoc squeekboard phosh-mobile-settings gnome-terminal nautilus gnome-control-center gnome-software gnome-text-editor" ;;
+rpm:phosh) pk="phosh phoc stevia stevia-phosh-osk-provider phosh-mobile-settings gnome-terminal nautilus gnome-control-center gnome-software gnome-text-editor" ;;
 rpm:gnome) pk="gnome-session gnome-session-wayland-session gnome-shell ptyxis nautilus gnome-control-center gnome-software gnome-text-editor" ;;
 rpm:plasma) pk="plasma-desktop plasma-workspace plasma-workspace-wayland kwin konsole dolphin plasma-nm plasma-systemsettings kate" ;;
 rpm:plasma-mobile) pk="plasma-mobile konsole dolphin plasma-systemsettings" ;;
@@ -74,7 +76,7 @@ fi
 t=${TARGET:-/new}
 if [ -z "$TARGET" ]; then
 	step 2 "Preparing the disk"
-	mkfs.ext4 -q -F -L saltioid -O ^metadata_csum_seed,^orphan_file /dev/ubda || die "The disk could not be formatted"
+	mkfs.ext4 -q -F -E nodiscard -L saltioid -O ^metadata_csum_seed,^orphan_file /dev/ubda || die "The disk could not be formatted"
 	mount -t ext4 -o noatime /dev/ubda "$t" || die "The disk could not be mounted"
 	echo "nameserver 10.0.2.3" > /etc/resolv.conf
 fi
@@ -162,6 +164,7 @@ deb)
 	printf '#!/bin/sh\nexit 101\n' > "$t/usr/sbin/policy-rc.d"
 	chmod 755 "$t/usr/sbin/policy-rc.d"
 	[ "$distro" = ubuntu ] && printf 'Package: snapd\nPin: release *\nPin-Priority: -1\n' > "$t/etc/apt/preferences.d/no-snap"
+	sed -i 's|http://|https://|' "$t"/etc/apt/sources.list "$t"/etc/apt/sources.list.d/* 2>/dev/null
 	apt="env DEBIAN_FRONTEND=noninteractive apt-get -y -q -o Acquire::Retries=5 -o Dpkg::Use-Pty=0"
 	try in_ $apt update || die "The package lists could not be loaded"
 	try in_ $apt install --no-install-recommends sudo curl ca-certificates locales passwd login dbus kmod udev $pk ||

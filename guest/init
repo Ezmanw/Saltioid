@@ -1,6 +1,7 @@
 #!/bin/sh
 # First program of every Saltioid guest (Alpine initramfs), as root.
 #   saltioid.mode=boot     start the system on /dev/ubda
+#   saltioid.mode=shell    a root shell on the console, for debugging
 #   saltioid.mode=install  put a distribution on /dev/ubda, asking on stdin
 # Lines for the app begin with "@@".
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
@@ -27,6 +28,11 @@ if [ -n "$net" ]; then
 	ip route add default via 10.0.2.2
 fi
 
+if [ "$(arg saltioid.mode)" = shell ]; then	# for engine work: commands on stdin
+	echo "@@ READY"
+	sh
+	off $?
+fi
 if [ "$(arg saltioid.mode)" = install ]; then
 	/saltioid/install.sh
 	off $?

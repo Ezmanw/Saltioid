@@ -1,0 +1,132 @@
+package dev.saltioid
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import kotlin.concurrent.thread
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], application = android.app.Application::class, qualifiers = "w400dp-h850dp-xhdpi")
+class AppTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    private fun shot(name: String) {
+        ui.waitForIdle()
+        val v = ui.activity.window.decorView
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        ui.runOnUiThread { v.draw(Canvas(b)) }
+        File("build/shots").mkdirs()
+        File("build/shots/$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private val sys = LinuxSystem("a", "Debian 13 · Phosh", "debian", "phosh", "ethan", true)
+
+    @Test fun welcome() {
+        var picked: Distro? = null
+        ui.setContent { SaltioidTheme { WelcomeScreen(true, null, {}, {}) { picked = it } } }
+        shot("welcome")
+        ui.onNodeWithText("Arch Linux (Holo Core)").performClick()
+        assertEquals("holo", picked?.id)
+    }
+
+    @Test fun desktops() {
+        ui.setContent { SaltioidTheme { DesktopScreen(DISTROS[0], {}) {} } }
+        ui.onNodeWithText("Which Desktop would you like to use?").assertIsDisplayed()
+        shot("desktops")
+    }
+
+    @Test fun holoOnlyOffersWhatItHas() =
+        assertEquals(listOf("plasma", "terminal"), DISTROS.first { it.id == "holo" }.choices.map { it.id })
+
+    @Test fun passwordsMustMatch() {
+        var done: Triple<String, String, Int>? = null
+        ui.setContent { SaltioidTheme { AccountScreen({}) { u, p, g -> done = Triple(u, p, g) } } }
+        ui.onNodeWithText("Password").performTextInput("secret")
+        ui.onNodeWithText("Password again").performTextInput("secre")
+        ui.onNodeWithText("Install").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithText("Password again").performTextInput("t")
+        shot("account")
+        ui.onNodeWithText("Install").performScrollTo().assertIsEnabled().performClick()
+        assertEquals("user", done?.first)
+        assertEquals(32, done?.third)
+    }
+
+    @Test fun installing() {
+        ui.setContent { SaltioidTheme { InstallScreen(State.Installing("a", 42, "Setting up phosh")) } }
+        ui.onNodeWithText("Setting up phosh").assertIsDisplayed()
+        shot("installing")
+    }
+
+    @Test fun login() {
+        val ready = State.Ready("a", listOf(Session("sway", "Sway"), Session("phosh", "Phosh")))
+        ui.setContent { SaltioidTheme { LoginScreen(sys, listOf(sys), ready, {}, {}, {}) } }
+        ui.onNodeWithText("Log in").assertIsNotEnabled()
+        ui.onNodeWithText("Phosh").assertExists() // the one that was installed is chosen
+        ui.onNodeWithText("Password").performTextInput("x")
+        ui.onNodeWithText("Log in").assertIsEnabled()
+        shot("login")
+        ui.onNodeWithContentDescription("Systems").performClick()
+        ui.onNodeWithText("Add a system").assertExists()
+    }
+
+    private fun pair(a: String, b: String): Pair<SecureChannel, SecureChannel> {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+        val c = java.net.Socket(server.inetAddress, server.localPort)
+        val h = server.accept()
+        var host: SecureChannel? = null
+        val t = thread { host = SecureChannel(h.getInputStream(), h.getOutputStream(), a, true) }
+        val client = SecureChannel(c.getInputStream(), c.getOutputStream(), b, false)
+        t.join()
+        return host!! to client
+    }
+
+    @Test fun mirrorChannel() {
+        val (host, client) = pair("ABCD-2345", "abcd2345")
+        client.send(SecureChannel.HELLO, SecureChannel.ints(1, 2, 3, 4))
+        val (t, b) = host.receive()
+        assertEquals(SecureChannel.HELLO, t)
+        assertArrayEquals(intArrayOf(1, 2, 3, 4), SecureChannel.ints(b))
+        val big = ByteArray(300_000) { it.toByte() }
+        repeat(2) {
+            val t2 = thread { host.send(SecureChannel.VIDEO, big) }
+            assertArrayEquals(big, client.receive().second)
+            t2.join()
+        }
+    }
+
+    @Test fun mirrorRefusesAWrongCode() {
+        val (host, client) = pair("ABCD-2345", "ABCD-2346")
+        client.send(SecureChannel.HELLO, SecureChannel.ints(1, 2, 3, 4))
+        assertTrue(runCatching { host.receive() }.isFailure)
+    }
+
+    @Test fun keys() {
+        // from linux/input-event-codes.h
+        val want = mapOf(
+            KeyEvent.KEYCODE_A to 30, KeyEvent.KEYCODE_Z to 44, KeyEvent.KEYCODE_Q to 16, KeyEvent.KEYCODE_M to 50,
+            KeyEvent.KEYCODE_1 to 2, KeyEvent.KEYCODE_9 to 10, KeyEvent.KEYCODE_0 to 11, KeyEvent.KEYCODE_F10 to 68,
+        )
+        for ((k, v) in want) assertEquals(v, Keys.fromKeyCode(k))
+    }
+}
