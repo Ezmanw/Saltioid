@@ -1,7 +1,9 @@
 package dev.saltioid
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -294,7 +296,7 @@ fun LoginScreen(
         if (session.id == "terminal") { terminal = true; return }
         busy = true
         scope.launch {
-            error = Engine.login(sys.user, password, session.id)
+            error = Engine.login(sys.user, password, session.id, (c as? Activity)?.panel().orEmpty())
             busy = false
             if (error == null) {
                 password = ""
@@ -334,6 +336,7 @@ fun LoginScreen(
         Button(::login, Modifier.fillMaxWidth(), enabled = ready != null && !busy && password.isNotEmpty()) {
             Text(if (busy) "Logging in" else "Log in")
         }
+        OutsideSwitch()
         if (tablet && ready != null) TabletSwitch()
         ProcessLimitHint()
         val logs by Engine.logs.collectAsState()
@@ -341,6 +344,30 @@ fun LoginScreen(
     }
     if (sheet) ModalBottomSheet({ sheet = false }) {
         SystemsSheet(sys, all, { sheet = false; onSwitch(it) }, { sheet = false; onAdd() }, { sheet = false; onMirror() })
+    }
+}
+
+/** Only here while another screen is connected. */
+@Composable
+private fun OutsideSwitch() {
+    val c = LocalContext.current
+    var d by remember { mutableStateOf(Outside.find(c)) }
+    DisposableEffect(Unit) {
+        val m = c.getSystemService(DisplayManager::class.java)
+        val l = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(id: Int) { d = Outside.find(c) }
+            override fun onDisplayRemoved(id: Int) { d = Outside.find(c) }
+            override fun onDisplayChanged(id: Int) = Unit
+        }
+        m.registerDisplayListener(l, null)
+        onDispose { m.unregisterDisplayListener(l) }
+    }
+    val wanted by Outside.wanted.collectAsState()
+    d?.let {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Text("Show on ${it.name}", Modifier.weight(1f))
+            Switch(wanted ?: Outside.isMonitor(it), { on -> Outside.wanted.value = on })
+        }
     }
 }
 

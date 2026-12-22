@@ -152,10 +152,17 @@ static void shell(char *t)
 	cmd[n++] = '\n';
 	h[1] = n >> 8;
 	h[2] = n;
-	sleep(8);
+	/* Up to the prompt: login(1) throws away what is typed before */
+	for (struct pollfd p = { fd, POLLIN, 0 }; poll(&p, 1, 90000) > 0;) {
+		char b[2048];
+		ssize_t r = read(fd, b, sizeof(b));
+
+		if (r <= 0 || memmem(b, r, "$ ", 2))
+			break;
+	}
 	if (write(fd, h, 3) < 0 || write(fd, cmd, n) < 0)
 		return;
-	copy_out(fd, 20000);
+	copy_out(fd, 30000);
 	close(fd);
 }
 

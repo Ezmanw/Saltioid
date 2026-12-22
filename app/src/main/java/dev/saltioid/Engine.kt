@@ -223,7 +223,8 @@ object Engine {
     }
 
     /** null when the desktop starts, else why not. */
-    suspend fun login(user: String, password: String, session: String): String? {
+    suspend fun login(user: String, password: String, session: String, panel: List<String> = emptyList()): String? {
+        if (panel.isNotEmpty()) request("PANEL", *panel.toTypedArray())
         val a = request("LOGIN", user, password, session) ?: return "Linux does not answer"
         return if (a == "OK") null else a.removePrefix("ERR ")
     }

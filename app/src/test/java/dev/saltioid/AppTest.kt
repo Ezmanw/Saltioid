@@ -116,6 +116,16 @@ class AppTest {
         assertEquals(setOf("Couch", "Debian 13 (2)"), Systems(c).list.value.map { it.name }.toSet())
     }
 
+    /** A recorder's display is offered but not used by itself. */
+    @Test fun virtualDisplayIsNoMonitor() {
+        val m = ui.activity.getSystemService(android.hardware.display.DisplayManager::class.java)
+        m.createVirtualDisplay("Recorder", 100, 100, 160, null, android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION)
+        val d = m.displays.first { it.displayId != 0 }
+        assertEquals(false, Outside.isMonitor(d))
+        assertTrue(Outside.isBuiltIn("Built-in Screen", null)) // the outside of a flip phone
+        assertTrue(!Outside.isBuiltIn("HDMI Screen", null))
+    }
+
     @Test fun tabletSwitchWhenEnabled() {
         ui.setContent { SaltioidTheme { LoginScreen(sys, listOf(sys), State.Ready("a", emptyList()), {}, {}, {}, {}, tablet = true) } }
         ui.onNodeWithText("Tablet").assertExists()

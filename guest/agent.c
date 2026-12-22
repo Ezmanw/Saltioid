@@ -2,7 +2,7 @@
 /*
  * Saltioid's helper inside the guest. The app reaches it over vsock:
  *   port 5000  one request per connection, lines of text, answer ends with EOF
- *              PING | SESSIONS | STATUS | LOGOUT | POWEROFF
+ *              PING | PANEL\n<w> <h> <mm w> <mm h> <corner radius>\n<cutout: x y w h>... | SESSIONS | STATUS | LOGOUT | POWEROFF
  *              LOGIN\n<user>\n<password>\n<session id>
  *   port 5001  a terminal: SHELL\n<user>\n<password>\n<cols> <rows>\n, answered by one
  *              line (OK or ERR ...), then raw output one way and frames the other:
@@ -31,6 +31,7 @@
 #include <linux/vm_sockets.h>
 
 #define UNIT "saltioid-session.service"
+#define PANEL "/run/saltioid/panel"
 #define UNIT_PATH "/run/systemd/system/" UNIT
 
 static void say(int fd, const char *fmt, ...)
@@ -216,6 +217,8 @@ static void login(int fd, const char *user, const char *pass, const char *id)
 		"[Service]\nUser=%s\nPAMName=saltioid\nWorkingDirectory=~\n"
 		"UtmpIdentifier=seat0\nUtmpMode=user\n"
 		"Environment=XDG_SEAT=seat0 XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user\n"
+		"Environment=GMOBILE_DT_COMPATIBLES=saltioid "
+		"G_RESOURCE_OVERLAYS=/org/gnome/gmobile/devices=" PANEL ":/mobi/phosh/gmobile/devices=" PANEL "\n"
 		"Environment=XDG_SESSION_DESKTOP=%s \"XDG_CURRENT_DESKTOP=%s\" \"DESKTOP_SESSION=%s\"\n"
 		"ExecStart=/usr/lib/saltioid/session %s\n"
 		"StandardOutput=journal+console\nStandardError=inherit\n"
@@ -229,6 +232,33 @@ static void login(int fd, const char *user, const char *pass, const char *id)
 		say(fd, "OK\n");
 }
 
+/*
+ * The phone's camera hole and round corners, for Phosh. It looks its panel up by
+ * the board's name among the ones built into gmobile; GLib can add files to those.
+ */
+static bool panel(char *text)
+{
+	int w, h, mw, mh, r, n, x, y, cw, ch, count = 0;
+	FILE *f;
+
+	if (sscanf(text, "%d %d %d %d %d%n", &w, &h, &mw, &mh, &r, &n) != 5)
+		return false;
+	mkdir("/run/saltioid", 0755);
+	mkdir(PANEL, 0755);
+	mkdir(PANEL "/display-panels", 0755);
+	f = fopen(PANEL "/display-panels/saltioid.json", "we");
+	if (!f)
+		return false;
+	fprintf(f, "{\"name\": \"Saltioid\", \"x-res\": %d, \"y-res\": %d, \"width\": %d, \"height\": %d, "
+		"\"border-radius\": %d, \"cutouts\": [", w, h, mw, mh, r);
+	for (text += n; sscanf(text, "%d %d %d %d%n", &x, &y, &cw, &ch, &n) == 4; text += n)
+		fprintf(f, "%s{\"name\": \"notch\", \"path\": \"M %d,%d H %d V %d H %d Z\"}",
+			count++ ? ", " : "", x, y, x + cw, y + ch, x);
+	fprintf(f, "]}\n");
+	fclose(f);
+	return true;
+}
+
 static void control(int fd)
 {
 	char b[2048], *l[4] = { "", "", "", "" }, *save = NULL, *t, st[80] = "";
@@ -240,6 +270,10 @@ static void control(int fd)
 	while (n < sizeof(b) - 1 && (r = read(fd, b + n, sizeof(b) - 1 - n)) > 0)
 		n += r;
 	b[n] = 0;
+	if (!strncmp(b, "PANEL\n", 6)) {
+		say(fd, panel(b + 6) ? "OK\n" : "ERR No panel\n");
+		return;
+	}
 	for (t = strtok_r(b, "\n", &save); t && i < 4; t = strtok_r(NULL, "\n", &save))
 		l[i++] = t;
 	if (!strcmp(l[0], "PING")) {

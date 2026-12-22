@@ -7,3 +7,4 @@ app/src/main/assets/initramfs.img
 .gradle/
 build/
 local.properties
+.kotlin/

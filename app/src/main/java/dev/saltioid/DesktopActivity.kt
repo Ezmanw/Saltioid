@@ -3,11 +3,14 @@ package dev.saltioid
 import android.app.Activity
 import android.app.Presentation
 import android.content.Context
+import android.content.res.Resources
+import android.hardware.display.DeviceProductInfo
 import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.view.Display
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.RoundedCorner
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowInsets
@@ -33,11 +36,13 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 fun Activity.goFullscreen() {
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     window.setDecorFitsSystemWindows(false)
+    window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
     window.insetsController?.apply {
         hide(WindowInsets.Type.systemBars())
         systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -50,9 +55,49 @@ fun Context.screenMode(): Mode {
     return Mode(b.width(), b.height(), (b.width() / m.xdpi * 25.4f).toInt(), (b.height() / m.ydpi * 25.4f).toInt())
 }
 
+/** The camera and the round corners, for the desktop: "w h mmw mmh radius" and a line for each cutout, "x y w h". */
+fun Activity.panel(): List<String> {
+    val m = screenMode()
+    val d = display
+    val monitor = Outside.find(this)?.let { Outside.wanted.value ?: Outside.isMonitor(it) } ?: false
+    if (d == null || monitor || MirrorHost.client.value != null) return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} 0")
+    val radius = d.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+    return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} $radius") +
+        d.cutout?.boundingRects.orEmpty().map { "${it.left} ${it.top} ${it.width()} ${it.height()}" }
+}
+
 fun View.showKeyboard() {
     requestFocus()
     context.getSystemService(InputMethodManager::class.java).showSoftInput(this, 0)
+}
+
+/**
+ * The screen beside this one, if there is any. The outer screen of a folding phone
+ * looks like one to an app but never counts. Recorders and casting tools have
+ * invisible ones, so Linux only goes by itself to a monitor that says who made it.
+ */
+object Outside {
+    /** What the user said; null: decide by the display. */
+    val wanted = MutableStateFlow<Boolean?>(null)
+
+    fun find(c: Context): Display? {
+        val all = c.getSystemService(DisplayManager::class.java).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).filterNot(::isBuiltIn)
+        return all.firstOrNull(::isMonitor) ?: all.firstOrNull()
+    }
+
+    /** Android has no public word for it, but gives all of them the same name. */
+    private val builtInName by lazy {
+        val r = Resources.getSystem()
+        r.getIdentifier("display_manager_built_in_display_name", "string", "android").takeIf { it != 0 }?.let(r::getString)
+    }
+
+    fun isBuiltIn(name: String, info: DeviceProductInfo?) =
+        info?.connectionToSinkType == DeviceProductInfo.CONNECTION_TO_SINK_BUILT_IN ||
+            name.startsWith(builtInName ?: "Built-in", true) || name.startsWith("Built-in", true)
+
+    private fun isBuiltIn(d: Display) = isBuiltIn(d.name, d.deviceProductInfo)
+
+    fun isMonitor(d: Display) = d.deviceProductInfo != null && !isBuiltIn(d)
 }
 
 /** Linux, fullscreen: here, or on a monitor or tablet with this screen as its touchpad. */
@@ -68,6 +113,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         setContentView(root)
         goFullscreen()
         displays.registerDisplayListener(this, null)
+        lifecycleScope.launch { Outside.wanted.collect { arrange() } }
         lifecycleScope.launch { MirrorHost.client.collect { arrange() } }
         lifecycleScope.launch { Engine.state.collect { if (it is State.Off || it is State.Failed) finish() } }
     }
@@ -83,7 +129,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
     override fun onDisplayChanged(id: Int) = Unit
 
     private fun arrange() {
-        val d = displays.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
+        val d = Outside.find(this)?.takeIf { Outside.wanted.value ?: Outside.isMonitor(it) }
         if (monitor != null && monitor?.display?.displayId != d?.displayId) {
             monitor?.dismiss()
             monitor = null
@@ -111,10 +157,15 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         requestFocus()
     }
 
+    private fun here() {
+        Outside.wanted.value = false
+        MirrorHost.stop()
+    }
+
     private fun touchpad(): View {
         val pad = TouchpadView(this)
         return ComposeView(this).apply {
-            setContent { SaltioidTheme { Touchpad(pad, onKeyboard = { pad.showKeyboard() }, onClose = ::finish) } }
+            setContent { SaltioidTheme { Touchpad(pad, onKeyboard = { pad.showKeyboard() }, onHere = ::here, onClose = ::finish) } }
         }
     }
 
@@ -157,14 +208,15 @@ private class Monitor(context: Context, display: Display) : Presentation(context
 }
 
 @Composable
-private fun Touchpad(pad: View, onKeyboard: () -> Unit, onClose: () -> Unit) {
+private fun Touchpad(pad: View, onKeyboard: () -> Unit, onHere: () -> Unit, onClose: () -> Unit) {
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
             Text("Linux is on the other screen. Tap to click, two fingers to scroll or right-click, tap and hold to drag.")
             Card(Modifier.fillMaxWidth().weight(1f)) { AndroidView({ pad }, Modifier.fillMaxSize()) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onKeyboard) { Text("Keyboard") }
-                FilledTonalButton(onClose) { Text("Back to Saltioid") }
+                FilledTonalButton(onHere) { Text("Show here") }
+                FilledTonalButton(onClose) { Text("Close") }
             }
         }
     }
