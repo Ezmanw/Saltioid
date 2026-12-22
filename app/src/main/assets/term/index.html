@@ -2,19 +2,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <link rel="stylesheet" href="xterm.css">
-<style>html,body,#t{margin:0;height:100%;background:#141218}#t{padding:4px;box-sizing:border-box}</style>
+<style>html,body{margin:0;background:#141218}#t{position:fixed;inset:4px}</style>
 <div id="t"></div>
 <script src="xterm.js"></script>
 <script src="addon-fit.js"></script>
 <script>
-const term = new Terminal({ fontSize: 13, cursorBlink: true, theme: { background: '#141218', foreground: '#e6e0e9' } });
+const term = new Terminal({ fontSize: 13, fontFamily: 'monospace', cursorBlink: true, theme: { background: '#141218', foreground: '#e6e0e9' } });
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById('t'));
 fit.fit();
 term.onData(d => app.input(d));
 term.onResize(s => app.size(s.cols, s.rows));
-addEventListener('resize', () => fit.fit());
+new ResizeObserver(() => fit.fit()).observe(document.getElementById('t'));
 function out(b64) { term.write(Uint8Array.from(atob(b64), c => c.charCodeAt(0))); }
 app.ready(term.cols, term.rows);
 term.focus();

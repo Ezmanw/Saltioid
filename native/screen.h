@@ -14,4 +14,5 @@ void screen_init(void (*log)(const char *msg));
  * previous window is no longer used. */
 void screen_attach(enum screen_out out, ANativeWindow *win);
 unsigned long screen_frames(void);
+uint64_t screen_picture(void);		/* width << 32 | height of the last frame */
 #endif

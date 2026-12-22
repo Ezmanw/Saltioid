@@ -22,8 +22,26 @@ object GuestInput : InputSink {
     override fun key(code: Int, down: Boolean) = Native.key(code, down)
 }
 
+/**
+ * A point of the view as one of the touchscreen. A picture of another shape has
+ * black bars beside it, as native/screen.c draws it; pw = 0: it fills the view.
+ */
+fun onPicture(x: Float, y: Float, w: Int, h: Int, pw: Int, ph: Int): Pair<Int, Int> {
+    var vw = w.toFloat()
+    var vh = h.toFloat()
+    if (pw > 0 && ph > 0) {
+        vh = vw * ph / pw
+        if (vh > h) {
+            vh = h.toFloat()
+            vw = vh * pw / ph
+        }
+    }
+    fun at(p: Float, size: Float, all: Int) = ((p - (all - size) / 2) * Native.TOUCH_MAX / size).toInt().coerceIn(0, Native.TOUCH_MAX)
+    return at(x, vw, w) to at(y, vh, h)
+}
+
 /** The guest's display with ten fingers. Nothing is ever drawn on top of it. */
-class DisplayView(context: Context, private val sink: InputSink) : SurfaceView(context) {
+class DisplayView(context: Context, private val sink: InputSink, private val picture: () -> Pair<Int, Int> = { 0 to 0 }) : SurfaceView(context) {
     init {
         isFocusable = true
         isFocusableInTouchMode = true
@@ -37,12 +55,11 @@ class DisplayView(context: Context, private val sink: InputSink) : SurfaceView(c
         return BaseInputConnection(this, false)
     }
 
-    private fun send(e: MotionEvent, i: Int, action: Int) = sink.touch(
-        e.getPointerId(i),
-        (e.getX(i) * Native.TOUCH_MAX / width).toInt(),
-        (e.getY(i) * Native.TOUCH_MAX / height).toInt(),
-        action,
-    )
+    private fun send(e: MotionEvent, i: Int, action: Int) {
+        val (w, h) = picture()
+        val (x, y) = onPicture(e.getX(i), e.getY(i), width, height, w, h)
+        sink.touch(e.getPointerId(i), x, y, action)
+    }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {

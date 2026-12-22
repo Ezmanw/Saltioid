@@ -113,4 +113,5 @@ F(void, mouse)(JNIEnv *env, jclass c, jint dx, jint dy) { input_mouse(dx, dy); }
 F(void, button)(JNIEnv *env, jclass c, jint code, jboolean down) { input_button(code, down); }
 F(void, scroll)(JNIEnv *env, jclass c, jint dx, jint dy) { input_scroll(dx, dy); }
 F(jint, vsockConnect)(JNIEnv *env, jclass c, jint port) { return vsock_connect(port); }
+F(jlong, pictureSize)(JNIEnv *env, jclass c) { return (jlong)screen_picture(); }
 F(jlong, frames)(JNIEnv *env, jclass c) { return (jlong)screen_frames(); }

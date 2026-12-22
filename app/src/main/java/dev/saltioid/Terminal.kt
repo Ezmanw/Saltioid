@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Base64
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
@@ -88,6 +89,8 @@ class TerminalView(context: android.content.Context, private val user: String, p
     }
 
     init {
+        // Anything else and the page believes it has no height
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         settings.javaScriptEnabled = true
         addJavascriptInterface(Bridge(), "app")
         loadUrl("file:///android_asset/term/index.html")

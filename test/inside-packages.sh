@@ -27,5 +27,7 @@ for k in ${ONLY:-terminal phosh gnome plasma plasma-mobile xfce sway}; do
 		echo "$o" | grep -qE "Transaction Summary|Nothing to do" && ! echo "$o" | grep -qi "no match\|problem" && s=0 ;;
 	*) o=$(in_ pacman -Sp --needed --print-format %n sudo $pk 2>&1); s=$? ;;
 	esac
+	# Not every distribution says that Phosh cannot start without it
+	[ $k = phosh ] && [ $s = 0 ] && ! echo "$o" | grep -q "gnome-session" && s=1 o="error: gnome-session is missing"
 	if [ $s = 0 ]; then echo "PASS $d $k"; else echo "FAIL $d $k: $(echo "$o" | grep -iE "unable|error|no match|not found|problem|depends|candidate|nothing provides" | head -6 | tr "\n" "|")"; fi
 done

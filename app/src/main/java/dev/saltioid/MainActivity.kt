@@ -336,6 +336,7 @@ fun LoginScreen(
         Button(::login, Modifier.fillMaxWidth(), enabled = ready != null && !busy && password.isNotEmpty()) {
             Text(if (busy) "Logging in" else "Log in")
         }
+        if (busy) Text("The first log-in can take a few minutes.")
         OutsideSwitch()
         if (tablet && ready != null) TabletSwitch()
         ProcessLimitHint()

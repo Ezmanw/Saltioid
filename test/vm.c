@@ -276,6 +276,8 @@ int main(void)
 			break;
 		if (poll(&p, 1, 500) <= 0 || !fgets(l, sizeof(l), stdin))
 			continue;
+		l[strcspn(l, "\r")] = 0;
+		printf("[dev] > %s", l);
 		if (l[0] == '>') {
 			if (write(in[1], l + 1, strlen(l + 1)) < 0)
 				say("console closed");

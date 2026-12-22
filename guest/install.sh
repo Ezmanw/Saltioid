@@ -42,7 +42,7 @@ esac
 # Package names; "terminal" is the bare system
 case $family:$desktop in
 *:terminal) pk= ;;
-deb:phosh) pk="phosh phoc squeekboard phosh-mobile-settings gnome-terminal nautilus gnome-control-center gnome-software gnome-text-editor" ;;
+deb:phosh) pk="phosh phoc gnome-session-bin gnome-session-common gnome-settings-daemon feedbackd squeekboard phosh-mobile-settings gnome-terminal nautilus gnome-control-center gnome-software gnome-text-editor" ;;
 deb:gnome) pk="gnome-session gnome-shell gnome-terminal nautilus gnome-control-center gnome-software gnome-text-editor" ;;
 deb:plasma) pk="plasma-desktop plasma-workspace kwin-wayland konsole dolphin plasma-nm systemsettings kate" ;;
 deb:plasma-mobile) pk="plasma-mobile plasma-workspace kwin-wayland konsole dolphin systemsettings" ;;

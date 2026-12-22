@@ -278,6 +278,16 @@ void screen_attach(enum screen_out out, ANativeWindow *win)
 	pthread_mutex_unlock(&S.lock);
 }
 
+uint64_t screen_picture(void)
+{
+	uint64_t r;
+
+	pthread_mutex_lock(&S.lock);
+	r = (uint64_t)S.tw << 32 | S.th;
+	pthread_mutex_unlock(&S.lock);
+	return r;
+}
+
 unsigned long screen_frames(void) { return S.frames; }
 
 static void present(void *ctx, const void *pixels, uint32_t w, uint32_t h, int32_t stride, uint32_t fmt)

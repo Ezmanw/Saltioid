@@ -36,8 +36,10 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 fun Activity.goFullscreen() {
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -55,16 +57,22 @@ fun Context.screenMode(): Mode {
     return Mode(b.width(), b.height(), (b.width() / m.xdpi * 25.4f).toInt(), (b.height() / m.ydpi * 25.4f).toInt())
 }
 
-/** The camera and the round corners, for the desktop: "w h mmw mmh radius" and a line for each cutout, "x y w h". */
+/** The camera and the round corners, for the desktop: "w h mmw mmh radius scale" and a line for each cutout, "x y w h". */
 fun Activity.panel(): List<String> {
     val m = screenMode()
     val d = display
-    val monitor = Outside.find(this)?.let { Outside.wanted.value ?: Outside.isMonitor(it) } ?: false
-    if (d == null || monitor || MirrorHost.client.value != null) return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} 0")
+    val monitor = Outside.find(this)?.takeIf { Outside.wanted.value ?: Outside.isMonitor(it) }
+    if (monitor != null) return monitor.mode.run { listOf("$physicalWidth $physicalHeight 0 0 0 ${if (physicalHeight >= 2000) 2 else 1}") }
+    // Phosh is drawn for 360 across; tablets have room for more
+    val across = if (resources.configuration.smallestScreenWidthDp >= 600) 720 else 360
+    val scale = (minOf(m.w, m.h).toFloat() / across).roundToInt().coerceAtLeast(1)
+    if (d == null || MirrorHost.client.value != null) return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} 0 $scale")
     val radius = d.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
-    return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} $radius") +
+    return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} $radius $scale") +
         d.cutout?.boundingRects.orEmpty().map { "${it.left} ${it.top} ${it.width()} ${it.height()}" }
 }
+
+private fun guestPicture() = Native.pictureSize().let { (it shr 32).toInt() to it.toInt() }
 
 fun View.showKeyboard() {
     requestFocus()
@@ -115,6 +123,12 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         displays.registerDisplayListener(this, null)
         lifecycleScope.launch { Outside.wanted.collect { arrange() } }
         lifecycleScope.launch { MirrorHost.client.collect { arrange() } }
+        lifecycleScope.launch {
+            while (true) { // logged out, or the desktop crashed
+                delay(3000)
+                if (Engine.request("STATUS") in listOf("inactive", "failed")) finish()
+            }
+        }
         lifecycleScope.launch { Engine.state.collect { if (it is State.Off || it is State.Failed) finish() } }
     }
 
@@ -144,7 +158,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         root.addView(if (away) touchpad() else phone())
     }
 
-    private fun phone() = DisplayView(this, GuestInput).apply {
+    private fun phone() = DisplayView(this, GuestInput, ::guestPicture).apply {
         holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) = Unit
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {
@@ -191,7 +205,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
 private class Monitor(context: Context, display: Display) : Presentation(context, display) {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val v = DisplayView(context, GuestInput)
+        val v = DisplayView(context, GuestInput, ::guestPicture)
         v.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) = Unit
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {

@@ -116,6 +116,12 @@ class AppTest {
         assertEquals(setOf("Couch", "Debian 13 (2)"), Systems(c).list.value.map { it.name }.toSet())
     }
 
+    @Test fun touchFollowsThePicture() {
+        assertEquals(0 to Native.TOUCH_MAX, onPicture(0f, 2640f, 1080, 2640, 0, 0))
+        assertEquals(0 to 0, onPicture(0f, 240f, 1080, 2640, 720, 1440)) // below the bar
+        assertEquals(Native.TOUCH_MAX to Native.TOUCH_MAX, onPicture(1080f, 2640f, 1080, 2640, 720, 1440))
+    }
+
     /** A recorder's display is offered but not used by itself. */
     @Test fun virtualDisplayIsNoMonitor() {
         val m = ui.activity.getSystemService(android.hardware.display.DisplayManager::class.java)

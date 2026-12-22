@@ -1,0 +1,12 @@
+#!/bin/sh
+# Before a desktop starts: repair <session>. Adds what early versions of the installer left out.
+exec > /var/log/saltioid-repair.log 2>&1
+export DEBIAN_FRONTEND=noninteractive
+case $1 in
+phosh*)
+	command -v gnome-session >/dev/null || [ ! -x /usr/bin/apt-get ] && exit 0
+	get() { apt-get install -y --no-install-recommends gnome-session-bin gnome-session-common gnome-settings-daemon feedbackd; }
+	dpkg --configure -a
+	get || { apt-get update && get; }
+	;;
+esac

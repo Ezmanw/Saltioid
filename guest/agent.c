@@ -2,7 +2,7 @@
 /*
  * Saltioid's helper inside the guest. The app reaches it over vsock:
  *   port 5000  one request per connection, lines of text, answer ends with EOF
- *              PING | PANEL\n<w> <h> <mm w> <mm h> <corner radius>\n<cutout: x y w h>... | SESSIONS | STATUS | LOGOUT | POWEROFF
+ *              PING | PANEL\n<w> <h> <mm w> <mm h> <corner radius> <scale>\n<cutout: x y w h>... | SESSIONS | STATUS | LOGOUT | POWEROFF
  *              LOGIN\n<user>\n<password>\n<session id>
  *   port 5001  a terminal: SHELL\n<user>\n<password>\n<cols> <rows>\n, answered by one
  *              line (OK or ERR ...), then raw output one way and frames the other:
@@ -203,6 +203,10 @@ static void login(int fd, const char *user, const char *pass, const char *id)
 		say(fd, "ERR %s is not installed\n", id);
 		return;
 	}
+	if (run((char *[]){ "/usr/lib/saltioid/repair", (char *)id, NULL }, NULL, 0)) {
+		say(fd, "ERR A missing part could not be downloaded\n");
+		return;
+	}
 	run((char *[]){ "systemctl", "stop", UNIT, NULL }, NULL, 0);
 	mkdir("/run/systemd/system", 0755);
 	f = fopen(UNIT_PATH, "we");
@@ -228,7 +232,12 @@ static void login(int fd, const char *user, const char *pass, const char *id)
 	run((char *[]){ "systemctl", "daemon-reload", NULL }, NULL, 0);
 	if (run((char *[]){ "systemctl", "start", UNIT, NULL }, why, sizeof(why)))
 		say(fd, "ERR The desktop did not start\n");
-	else
+	else if (sleep(2), run((char *[]){ "systemctl", "-q", "is-active", UNIT, NULL }, NULL, 0)) {
+		why[0] = 0;
+		run((char *[]){ "sh", "-c", "journalctl -b -o cat -n 30 -u " UNIT
+			" | grep -v '^saltioid-session\\|^pam_unix\\|^St[ao]' | tail -n 1", NULL }, why, sizeof(why));
+		say(fd, "ERR The desktop stopped. %s\n", why);
+	} else
 		say(fd, "OK\n");
 }
 
@@ -236,13 +245,40 @@ static void login(int fd, const char *user, const char *pass, const char *id)
  * The phone's camera hole and round corners, for Phosh. It looks its panel up by
  * the board's name among the ones built into gmobile; GLib can add files to those.
  */
+/*
+ * Phosh's own settings force 720x1440 on every virtual display. Ours take the
+ * size the screen really has, unless the user has written some.
+ */
+static void phoc_ini(int scale)
+{
+	static const char path[] = "/etc/phosh/phoc.ini", ours[] = "# Written by Saltioid";
+	char line[64] = "";
+	FILE *f = fopen(path, "re");
+
+	if (f) {
+		if (!fgets(line, sizeof(line), f))
+			line[0] = 0;
+		fclose(f);
+		if (strncmp(line, ours, sizeof(ours) - 1))
+			return;
+	}
+	mkdir("/etc/phosh", 0755);
+	f = fopen(path, "we");
+	if (!f)
+		return;
+	fprintf(f, "%s at every log-in. Remove this line to keep your changes.\n"
+		"[output:Virtual-1]\nscale = %d\n", ours, scale);
+	fclose(f);
+}
+
 static bool panel(char *text)
 {
-	int w, h, mw, mh, r, n, x, y, cw, ch, count = 0;
+	int w, h, mw, mh, r, scale, n, x, y, cw, ch, count = 0;
 	FILE *f;
 
-	if (sscanf(text, "%d %d %d %d %d%n", &w, &h, &mw, &mh, &r, &n) != 5)
+	if (sscanf(text, "%d %d %d %d %d %d%n", &w, &h, &mw, &mh, &r, &scale, &n) != 6 || scale < 1)
 		return false;
+	phoc_ini(scale);
 	mkdir("/run/saltioid", 0755);
 	mkdir(PANEL, 0755);
 	mkdir(PANEL "/display-panels", 0755);

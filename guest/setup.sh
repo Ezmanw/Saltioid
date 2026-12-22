@@ -3,7 +3,7 @@
 r=$1
 mkdir -p "$r/usr/lib/saltioid" "$r/etc/systemd/system/multi-user.target.wants" \
 	"$r/etc/systemd/network" "$r/etc/pam.d"
-install -m 755 /saltioid/agent /saltioid/session "$r/usr/lib/saltioid/"
+install -m 755 /saltioid/agent /saltioid/session /saltioid/repair "$r/usr/lib/saltioid/"
 install -m 644 /saltioid/saltioid.pam "$r/etc/pam.d/saltioid"
 install -m 644 /saltioid/saltioid-agent.service "$r/etc/systemd/system/"
 ln -sf ../saltioid-agent.service "$r/etc/systemd/system/multi-user.target.wants/"

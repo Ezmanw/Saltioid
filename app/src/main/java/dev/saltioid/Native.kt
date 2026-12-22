@@ -29,6 +29,9 @@ object Native {
     external fun vsockConnect(port: Int): Int
     external fun frames(): Long
 
+    /** Width shl 32 or height of the last frame, 0 before the first. */
+    external fun pictureSize(): Long
+
     @JvmStatic
     fun onLog(line: String) = Engine.log(line)
 }
