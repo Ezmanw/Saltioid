@@ -484,7 +484,7 @@ fun MirrorScreen(onBack: () -> Unit) {
         }
         for (p in phones) Button({
             c.startActivity(
-                Intent(c, MirrorActivity::class.java).putExtra("address", p.address.address).putExtra("port", p.port).putExtra("code", code),
+                Intent(c, MirrorActivity::class.java).putExtra("address", p.address).putExtra("port", p.port).putExtra("code", code),
             )
         }, Modifier.fillMaxWidth(), enabled = code.count { it.isLetterOrDigit() } == 8) { Text(p.name) }
     }

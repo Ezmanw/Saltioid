@@ -1,5 +1,6 @@
 package dev.saltioid
 
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.SurfaceHolder
@@ -23,7 +24,10 @@ class MirrorActivity : ComponentActivity() {
         setContentView(view)
         view.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) {
-                val address = InetAddress.getByAddress(intent.getByteArrayExtra("address")!!)
+                @Suppress("DEPRECATION") // whole, as an IPv6 address may only work with its network interface
+                val address = intent.getSerializableExtra("address") as InetAddress
+                // The phone makes its picture for the way this is held now
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
                 val mode = Mode(view.width, view.height, 0, 0).let { m ->
                     val d = resources.displayMetrics
                     m.copy(mmW = (m.w / d.xdpi * 25.4f).toInt(), mmH = (m.h / d.ydpi * 25.4f).toInt())

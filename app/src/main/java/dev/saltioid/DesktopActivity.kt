@@ -49,6 +49,7 @@ fun Activity.goFullscreen() {
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     window.setDecorFitsSystemWindows(false)
     window.attributes = window.attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
+    window.decorView // before there is one, insetsController throws
     window.insetsController?.apply {
         hide(WindowInsets.Type.systemBars())
         systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE

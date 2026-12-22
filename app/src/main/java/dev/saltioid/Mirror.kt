@@ -124,7 +124,8 @@ object MirrorHost {
             var wrong = 0
             while (!s.isClosed) {
                 val sock = runCatching { s.accept() }.getOrNull() ?: break
-                val known = runCatching { sock.use { serve(it, code.value ?: return@use false) } }.getOrDefault(false)
+                val known = runCatching { sock.use { serve(it, code.value ?: return@use false) } }
+                    .getOrElse { Engine.log("mirror: $it"); true }
                 client.value = null
                 Native.setSurface(Native.ENCODER, null)
                 if (!known) {
@@ -159,8 +160,29 @@ object MirrorHost {
         sock.soTimeout = 0
         live = sock
         val (w0, h0, mmw, mmh) = SecureChannel.ints(body)
-        // Encoders want even sizes, and few go beyond this
-        val scale = minOf(1f, 2560f / maxOf(w0, h0))
+        // Few encoders go beyond the first, and some not that far
+        for (most in listOf(2560, 1920, 1280)) {
+            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val scale = minOf(1f, most.toFloat() / maxOf(w0, h0))
+            val size = runCatching { configure(enc, w0, h0, scale) }.getOrElse {
+                enc.release()
+                Engine.log("mirror: no video of $most ($it)")
+                null
+            } ?: continue
+            try {
+                show(sock, ch, enc, size.first, size.second, mmw, mmh)
+            } finally {
+                live = null
+                runCatching { enc.stop() }
+                enc.release()
+            }
+            return true
+        }
+        return true
+    }
+
+    private fun configure(enc: MediaCodec, w0: Int, h0: Int, scale: Float): Pair<Int, Int> {
+        // Encoders want even sizes
         val w = (w0 * scale).toInt().coerceAtLeast(64) and 1.inv()
         val h = (h0 * scale).toInt().coerceAtLeast(64) and 1.inv()
         val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
@@ -172,51 +194,47 @@ object MirrorHost {
             setInteger(MediaFormat.KEY_LATENCY, 1)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
         }
-        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        try {
-            enc.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            val surface = enc.createInputSurface()
-            enc.start()
-            ch.send(SecureChannel.SIZE, SecureChannel.ints(w, h))
-            Native.setSize(w, h, mmw, mmh)
-            Native.setSurface(Native.ENCODER, surface)
-            client.value = Mode(w, h, mmw, mmh)
-            thread(name = "mirror-video") {
-                runCatching {
-                    val info = MediaCodec.BufferInfo()
-                    while (!sock.isClosed) {
-                        val i = enc.dequeueOutputBuffer(info, 200_000)
-                        if (i < 0) continue
-                        val out = ByteArray(info.size + 4)
-                        ByteBuffer.wrap(out).putInt(info.flags)
-                        enc.getOutputBuffer(i)!!.apply { position(info.offset) }.get(out, 4, info.size)
-                        enc.releaseOutputBuffer(i, false)
-                        ch.send(SecureChannel.VIDEO, out)
-                    }
+        enc.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        return w to h
+    }
+
+    private fun show(sock: Socket, ch: SecureChannel, enc: MediaCodec, w: Int, h: Int, mmw: Int, mmh: Int) {
+        val surface = enc.createInputSurface()
+        enc.start()
+        ch.send(SecureChannel.SIZE, SecureChannel.ints(w, h))
+        Native.setSize(w, h, mmw, mmh)
+        Native.setSurface(Native.ENCODER, surface)
+        client.value = Mode(w, h, mmw, mmh)
+        thread(name = "mirror-video") {
+            runCatching {
+                val info = MediaCodec.BufferInfo()
+                while (!sock.isClosed) {
+                    val i = enc.dequeueOutputBuffer(info, 200_000)
+                    if (i < 0) continue
+                    val out = ByteArray(info.size + 4)
+                    ByteBuffer.wrap(out).putInt(info.flags)
+                    enc.getOutputBuffer(i)!!.apply { position(info.offset) }.get(out, 4, info.size)
+                    enc.releaseOutputBuffer(i, false)
+                    ch.send(SecureChannel.VIDEO, out)
                 }
-                runCatching { sock.close() }
-            }.let { video ->
-                runCatching {
-                    while (true) {
-                        val (t, b) = ch.receive()
-                        val v = SecureChannel.ints(b)
-                        when (t) {
-                            SecureChannel.TOUCH -> Native.touch(v[0], v[1], v[2], v[3])
-                            SecureChannel.KEY -> Native.key(v[0], v[1] != 0)
-                        }
-                    }
-                }
-                sock.close()
-                video.join()
             }
-            Native.setSurface(Native.ENCODER, null)
-            surface.release()
-        } finally {
-            live = null
-            runCatching { enc.stop() }
-            enc.release()
+            runCatching { sock.close() }
+        }.let { video ->
+            runCatching {
+                while (true) {
+                    val (t, b) = ch.receive()
+                    val v = SecureChannel.ints(b)
+                    when (t) {
+                        SecureChannel.TOUCH -> Native.touch(v[0], v[1], v[2], v[3])
+                        SecureChannel.KEY -> Native.key(v[0], v[1] != 0)
+                    }
+                }
+            }
+            sock.close()
+            video.join()
         }
-        return true
+        Native.setSurface(Native.ENCODER, null)
+        surface.release()
     }
 }
 
@@ -308,7 +326,9 @@ class PhoneFinder(context: Context) : NsdManager.DiscoveryListener {
     override fun onServiceFound(s: NsdServiceInfo) = nsd.resolveService(s, object : NsdManager.ResolveListener {
         override fun onResolveFailed(i: NsdServiceInfo, e: Int) = Unit
         override fun onServiceResolved(i: NsdServiceInfo) {
-            phones.value = phones.value.filter { it.name != i.serviceName } + Phone(i.serviceName, i.host, i.port)
+            val all = if (Build.VERSION.SDK_INT >= 34) i.hostAddresses else listOfNotNull(i.host)
+            val address = all.firstOrNull { it is java.net.Inet4Address } ?: all.firstOrNull() ?: return
+            phones.value = phones.value.filter { it.name != i.serviceName } + Phone(i.serviceName, address, i.port)
         }
     })
 

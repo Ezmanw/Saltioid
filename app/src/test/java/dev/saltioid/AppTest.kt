@@ -219,4 +219,15 @@ class AppTest {
         ui.runOnUiThread { ui.activity.setContentView(laptopDeck(ui.activity), android.view.ViewGroup.LayoutParams(-1, (425 * 2))) }
         shot("laptop")
     }
+
+    /** What a tablet does when a phone is picked; nobody answers here, so it ends by itself. */
+    @Test fun mirrorScreenOpens() {
+        val address = java.net.InetAddress.getByName("127.0.0.1")
+        val i = android.content.Intent(ui.activity, MirrorActivity::class.java)
+            .putExtra("address", address).putExtra("port", 1).putExtra("code", "ABCD-EFGH")
+        ui.runOnUiThread {
+            val a = org.robolectric.Robolectric.buildActivity(MirrorActivity::class.java, i).setup().get()
+            assertTrue(a.window.decorView.isAttachedToWindow)
+        }
+    }
 }
