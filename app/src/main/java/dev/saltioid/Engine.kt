@@ -69,6 +69,9 @@ object Engine {
         if (line.isNotBlank() && !noise.containsMatchIn(line)) logs.update { (it + line).takeLast(400) }
     }
 
+    /** After it took the app down once it stays off; the user may ask for another try. */
+    fun retryGpu(c: Context) { File(runDir(c), "gpu-share.try").delete() }
+
     private fun runDir(c: Context) = File(c.cacheDir, "run").apply { mkdirs() }
 
     private fun kernel(c: Context, id: String, mode: String, memory: Int, display: Boolean, files: Boolean = false): Process {
@@ -215,6 +218,7 @@ object Engine {
         logs.value = emptyList()
         state.value = State.Starting(id)
         EngineService.start(c)
+        Native.keepOnGpu(Prefs.keepOnGpu)
         val err = Native.start(runDir(c).path, true, mode.w, mode.h, true)
         if (err != 0) {
             state.value = State.Failed(id, "The devices did not start: ${Os.strerror(-err)}")

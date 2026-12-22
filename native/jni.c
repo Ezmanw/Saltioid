@@ -137,6 +137,7 @@ F(void, setSurface)(JNIEnv *env, jclass c, jint out, jobject surface)
 }
 
 F(void, setSize)(JNIEnv *env, jclass c, jint w, jint h, jint mmw, jint mmh) { gpu_set_size(w, h, mmw, mmh); }
+F(void, keepOnGpu)(JNIEnv *env, jclass c, jboolean on) { gpu_allow_share(on); }
 F(void, touch)(JNIEnv *env, jclass c, jint slot, jint x, jint y, jint action) { input_touch(slot, x, y, action); }
 F(void, key)(JNIEnv *env, jclass c, jint code, jboolean down) { input_key(code, down); }
 F(void, mouse)(JNIEnv *env, jclass c, jint dx, jint dy)

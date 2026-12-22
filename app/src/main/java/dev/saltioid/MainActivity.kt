@@ -404,6 +404,11 @@ object Prefs {
         get() = p.getBoolean("mirrorFirst", false)
         set(v) = p.edit().putBoolean("mirrorFirst", v).apply()
 
+    /** Finished frames go to the screen without passing the CPU. */
+    var keepOnGpu: Boolean
+        get() = p.getBoolean("keepOnGpu", true)
+        set(v) = p.edit().putBoolean("keepOnGpu", v).apply()
+
     /** Processor cores for Linux, 0: all. */
     var cores: Int
         get() = p.getInt("cores", 0)
@@ -458,6 +463,13 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
             "Processor cores for Linux", if (cores == all) "All $all" else "$cores of $all", "From the next start of a system. Fewer keep the phone cooler.",
             cores, 1..all, { cores = it },
         ) { Prefs.cores = if (cores == all) 0 else cores }
+        var gpu by remember { mutableStateOf(Prefs.keepOnGpu) }
+        ListItem(
+            { Text("Keep frames on the GPU") },
+            Modifier.toggleable(gpu, role = Role.Switch, onValueChange = { gpu = it; Prefs.keepOnGpu = it; if (it) Engine.retryGpu(c) }),
+            supportingContent = { Text("Faster. From the next start of a system. Turn it off if the picture looks wrong.") },
+            trailingContent = { Switch(gpu, null) },
+        )
         var tablets by remember { mutableStateOf(Pairs.tablets().size) }
         if (tablets > 0) ListItem(
             { Text("Forget tablets") }, Modifier.clickable { Pairs.forgetTablets(); tablets = 0 },

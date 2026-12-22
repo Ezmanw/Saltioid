@@ -11,10 +11,10 @@ o=../app/src/main/jniLibs/arm64-v8a; mkdir -p "$o" out ../app/src/main/assets
 for f in "$s"/src/*.c; do
 	$CC -c -fPIC -O2 -w -D_GNU_SOURCE -include signal.h -I$s/glib -I$s/src -o out/slirp-$(basename "$f" .c).o "$f"
 done
-$CC -shared -fPIC -O2 -D_GNU_SOURCE -DSODIOID_VIRGL -Wall -Wno-unused-parameter -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
+$CC -shared -fPIC -O2 -D_GNU_SOURCE -DSODIOID_VIRGL -DSODIOID_SHARE -Wall -Wno-unused-parameter -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
 	-I$L -I$L/include -I$g/third_party -I$g -I$s/glib -I$s/src -I$V/include -I$V/include/virgl \
 	-I${VIRGL_SRC:-$g/out/virgl-src}/virglrenderer/src -o "$o/libsaltioid.so" \
-	jni.c screen.c $g/gpu_core.c $g/gpu_present.c $g/input_core.c $g/vsock_core.c $g/vdev.c $g/net_core.c \
+	jni.c screen.c $g/gpu_core.c $g/gpu_present.c $g/gpu_share.c $g/input_core.c $g/vsock_core.c $g/vdev.c $g/net_core.c \
 	$L/libvhost-user.c out/slirp-*.o $V/lib/libvirglrenderer.a $V/lib/libepoxy.a \
 	-landroid -llog -lEGL -lGLESv3 -lnativewindow -ldl -lm
 $NDK/llvm-strip "$o/libsaltioid.so"

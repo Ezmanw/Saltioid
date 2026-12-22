@@ -512,4 +512,14 @@ class AppTest {
         t = 4_000_000_000
         assertTrue("an older tablet", x.report()!!.contains("decode ?"))
     }
+
+    @Test fun framesStayOnTheGpuUnlessTurnedOff() {
+        assertTrue(Prefs.keepOnGpu)
+        val tried = java.io.File(Prefs.context().cacheDir, "run/gpu-share.try").apply { parentFile!!.mkdirs(); writeText("") }
+        ui.setContent { SaltioidTheme { SettingsScreen(false, {}) {} } }
+        ui.onNodeWithText("Keep frames on the GPU").performScrollTo().performClick()
+        ui.runOnIdle { assertTrue(!Prefs.keepOnGpu && tried.exists()) }
+        ui.onNodeWithText("Keep frames on the GPU").performScrollTo().performClick()
+        ui.runOnIdle { assertTrue("another try", Prefs.keepOnGpu && !tried.exists()) }
+    }
 }

@@ -7,6 +7,8 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
+#include <android/hardware_buffer.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -28,6 +30,9 @@ static struct {
 	const void *px;			/* a frame waiting to be uploaded */
 	uint32_t w, h, fmt;
 	int32_t stride;
+	AHardwareBuffer *image;		/* or one that is on the GPU already; px: what is in it */
+	int index;
+	bool image_ok;			/* the answer */
 	uint32_t *cur;			/* a pointer image waiting, or NULL */
 	bool cur_new, cur_moved;
 	uint32_t cw, ch;
@@ -42,9 +47,23 @@ static struct {
 	EGLSurface none, surf[SCREEN_OUTS];
 	ANativeWindow *win[SCREEN_OUTS];
 	PFNEGLPRESENTATIONTIMEANDROIDPROC stamp;
-	GLuint prog, tex, cur_tex;
+	GLuint prog, tex, cur_tex, check_fb;
+	GLuint shown;			/* the frame's texture: tex, or one of these */
+	struct from_gpu {
+		AHardwareBuffer *buf;
+		EGLImageKHR img;
+		GLuint tex;
+		GLsync drawn;		/* the last time it was used */
+		bool checked;
+	} gpu[4];
+	int cur_gpu;			/* or -1 */
+	PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC client_buffer;
+	PFNEGLCREATEIMAGEKHRPROC image_new;
+	PFNEGLDESTROYIMAGEKHRPROC image_free;
+	PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_tex;
 	GLint u_rect, u_flip, u_bgr;
-	uint32_t tw, th;		/* the texture's size */
+	uint32_t tw, th;		/* the frame's size */
+	uint32_t uw, uh;		/* tex's */
 	bool flip, bgr, have, cur_on;
 	unsigned long frames;
 } S = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER };
@@ -108,6 +127,11 @@ static bool gl_start(void)
 	if (!eglMakeCurrent(S.dpy, S.none, S.none, S.ctx))
 		return false;
 	S.stamp = (PFNEGLPRESENTATIONTIMEANDROIDPROC)eglGetProcAddress("eglPresentationTimeANDROID");
+	S.client_buffer = (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress("eglGetNativeClientBufferANDROID");
+	S.image_new = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+	S.image_free = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+	S.image_tex = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+	S.cur_gpu = -1;
 	S.prog = glCreateProgram();
 	glAttachShader(S.prog, shader(GL_VERTEX_SHADER, vs));
 	glAttachShader(S.prog, shader(GL_FRAGMENT_SHADER, fs));
@@ -153,14 +177,110 @@ static void upload(void)
 	S.bgr = S.fmt == 1 || S.fmt == 2;	/* VIRTIO_GPU_FORMAT_B8G8R8{A8,X8}_UNORM */
 	glBindTexture(GL_TEXTURE_2D, S.tex);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, row / 4);
-	if (S.tw != S.w || S.th != S.h)
+	if (S.uw != S.w || S.uh != S.h)
 		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, S.w, S.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
 	else
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, S.w, S.h, GL_RGBA, GL_UNSIGNED_BYTE, px);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+	S.tw = S.uw = S.w;
+	S.th = S.uh = S.h;
+	S.have = true;
+	S.shown = S.tex;
+	S.cur_gpu = -1;
+}
+
+/* Is the picture what it was made from? Some rows of it: a wrong layout is wrong
+ * everywhere. *sure: there was something to see, not all one colour. */
+static bool same_picture(GLuint tex, bool *sure)
+{
+	uint32_t *row = malloc((size_t)S.w * 4), first = 0, bad = 0;
+	bool ok = row != NULL;
+
+	if (!S.check_fb)
+		glGenFramebuffers(1, &S.check_fb);
+	while (glGetError())
+		;
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, S.check_fb);
+	glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+	ok = ok && glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	for (uint32_t i = 0; ok && i < 16; i++) {
+		uint32_t y = (i * 2 + 1) * S.h / 32;
+		const uint32_t *want = (const uint32_t *)S.px + (size_t)y * S.w;
+
+		glReadPixels(0, (GLint)y, (GLsizei)S.w, 1, GL_RGBA, GL_UNSIGNED_BYTE, row);
+		if (!i)
+			first = want[0];
+		for (uint32_t x = 0; x < S.w; x++) {
+			bad += row[x] != want[x];
+			*sure = *sure || want[x] != first;
+		}
+	}
+	ok = ok && !glGetError() && !bad;
+	glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	free(row);
+	if (!ok) {
+		char m[120];
+
+		snprintf(m, sizeof(m), "screen: a frame from the GPU looks wrong (%u of %u pixels)", bad, S.w * 16);
+		S.log(m);
+	}
+	return ok;
+}
+
+static void forget(struct from_gpu *g)
+{
+	if (g->drawn)
+		glDeleteSync(g->drawn);
+	if (g->tex)
+		glDeleteTextures(1, &g->tex);
+	if (g->img)
+		S.image_free(S.dpy, g->img);
+	if (g->buf)
+		AHardwareBuffer_release(g->buf);
+	memset(g, 0, sizeof(*g));
+}
+
+/* Called with the lock: a frame that is a texture already */
+static bool take_image(void)
+{
+	static const EGLint keep[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
+	struct from_gpu *g, *next;
+
+	if (S.index < 0 || S.index > 3 || !S.client_buffer || !S.image_new || !S.image_free || !S.image_tex)
+		return false;
+	g = &S.gpu[S.index];
+	if (g->buf != S.image) {
+		forget(g);
+		AHardwareBuffer_acquire(S.image);	/* or another could get the same address */
+		g->buf = S.image;
+		g->img = S.image_new(S.dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, S.client_buffer(S.image), keep);
+		if (!g->img) {
+			forget(g);
+			return false;
+		}
+		g->tex = texture();
+		S.image_tex(GL_TEXTURE_2D, g->img);
+	}
+	if (!g->checked && !same_picture(g->tex, &g->checked)) {
+		forget(g);
+		return false;
+	}
+	/* The engine draws into the next one as soon as this returns */
+	next = &S.gpu[(S.index + 1) % 3];
+	if (next->drawn) {
+		glClientWaitSync(next->drawn, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000);
+		glDeleteSync(next->drawn);
+		next->drawn = NULL;
+	}
+	S.flip = S.stride < 0;
+	S.bgr = S.fmt == 1 || S.fmt == 2;
 	S.tw = S.w;
 	S.th = S.h;
 	S.have = true;
+	S.shown = g->tex;
+	S.cur_gpu = S.index;
+	return true;
 }
 
 static void draw(int i, bool pointer, int32_t cx, int32_t cy, uint32_t cw, uint32_t ch)
@@ -183,7 +303,7 @@ static void draw(int i, bool pointer, int32_t cx, int32_t cy, uint32_t cw, uint3
 	glClear(GL_COLOR_BUFFER_BIT);
 	glViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
 	glDisable(GL_BLEND);
-	glBindTexture(GL_TEXTURE_2D, S.tex);
+	glBindTexture(GL_TEXTURE_2D, S.shown);
 	glUniform4f(S.u_rect, 0, 0, 1, 1);
 	glUniform1f(S.u_flip, S.flip);
 	glUniform1f(S.u_bgr, S.bgr);
@@ -223,10 +343,13 @@ static void *thread(void *unused)
 				dirty = true;
 			}
 		if (S.px) {
-			if (ok)
+			if (S.image)
+				S.image_ok = ok && take_image();
+			else if (ok)
 				upload();
+			dirty = dirty || !S.image || S.image_ok;
+			S.image = NULL;
 			S.px = NULL;
-			dirty = true;
 		}
 		if (S.cur_new) {
 			S.cur_on = S.cur != NULL;
@@ -261,6 +384,13 @@ static void *thread(void *unused)
 		for (int i = 0; ok && S.have && i < SCREEN_OUTS; i++)
 			if (i == SCREEN_ENCODER ? encode : dirty || moved)
 				draw(i, i != SCREEN_ENCODER || !bare, cx, cy, cw, ch);
+		if (ok && S.have && S.cur_gpu >= 0) {
+			struct from_gpu *g = &S.gpu[S.cur_gpu];
+
+			if (g->drawn)
+				glDeleteSync(g->drawn);
+			g->drawn = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+		}
 		pthread_mutex_lock(&S.lock);
 	}
 	return NULL;
@@ -332,9 +462,13 @@ uint32_t *screen_cursor(uint32_t *w, uint32_t *h, uint32_t *hot_x, uint32_t *hot
 
 unsigned long screen_frames(void) { return S.frames; }
 
-static void present(void *ctx, const void *pixels, uint32_t w, uint32_t h, int32_t stride, uint32_t fmt)
+static bool frame(AHardwareBuffer *image, int index, const void *pixels, uint32_t w, uint32_t h, int32_t stride, uint32_t fmt)
 {
+	bool ok;
+
 	pthread_mutex_lock(&S.lock);
+	S.image = image;
+	S.index = index;
 	S.px = pixels;
 	S.w = w;
 	S.h = h;
@@ -344,7 +478,19 @@ static void present(void *ctx, const void *pixels, uint32_t w, uint32_t h, int32
 	pthread_cond_signal(&S.wake);
 	while (S.px)
 		pthread_cond_wait(&S.done, &S.lock);
+	ok = S.image_ok;
 	pthread_mutex_unlock(&S.lock);
+	return ok;
+}
+
+static void present(void *ctx, const void *pixels, uint32_t w, uint32_t h, int32_t stride, uint32_t fmt)
+{
+	frame(NULL, 0, pixels, w, h, stride, fmt);
+}
+
+static bool present_gpu(void *ctx, void *image, int index, const void *pixels, uint32_t w, uint32_t h, bool flip, uint32_t fmt)
+{
+	return frame(image, index, pixels, w, h, flip ? -1 : 1, fmt);
 }
 
 static void log_line(void *ctx, const char *msg) { S.log(msg); }
@@ -386,5 +532,5 @@ static void cursor_at(void *ctx, int32_t x, int32_t y)
 }
 
 const struct gpu_sink screen_sink = {
-	.present = present, .log = log_line, .cursor = cursor, .cursor_at = cursor_at,
+	.present = present, .present_gpu = present_gpu, .log = log_line, .cursor = cursor, .cursor_at = cursor_at,
 };

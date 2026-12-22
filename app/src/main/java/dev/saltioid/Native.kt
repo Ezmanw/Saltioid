@@ -23,6 +23,8 @@ object Native {
     external fun startFiles(dir: String): Int
     external fun setSurface(out: Int, surface: Surface?)
     external fun setSize(w: Int, h: Int, mmW: Int, mmH: Int)
+    /** Before start: finished frames go to the screen without passing the CPU, if the phone can. */
+    external fun keepOnGpu(on: Boolean)
     external fun touch(slot: Int, x: Int, y: Int, action: Int)
     external fun key(code: Int, down: Boolean)
     external fun mouse(dx: Int, dy: Int)
