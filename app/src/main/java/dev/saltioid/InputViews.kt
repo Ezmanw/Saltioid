@@ -2,6 +2,7 @@ package dev.saltioid
 
 import android.content.Context
 import android.text.InputType
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
@@ -85,6 +86,10 @@ class TouchpadView(context: Context) : View(context) {
     private var moved = false
     private var dragging = false
     private var lastTap = 0L
+    private var scrolled = 0f
+    private val notch = 24 * resources.displayMetrics.density
+
+    private fun feel(what: Int) = performHapticFeedback(what)
 
     init {
         isFocusable = true
@@ -98,6 +103,7 @@ class TouchpadView(context: Context) : View(context) {
     }
 
     private fun click(button: Int) {
+        feel(HapticFeedbackConstants.CONTEXT_CLICK)
         Native.button(button, true)
         Native.button(button, false)
     }
@@ -112,13 +118,22 @@ class TouchpadView(context: Context) : View(context) {
                 moved = false
                 // A tap and then a finger that stays: drag
                 dragging = e.eventTime - lastTap < 250
-                if (dragging) Native.button(Native.BTN_LEFT, true)
+                scrolled = 0f
+                if (dragging) {
+                    feel(HapticFeedbackConstants.LONG_PRESS)
+                    Native.button(Native.BTN_LEFT, true)
+                }
             }
             MotionEvent.ACTION_POINTER_DOWN -> fingers = maxOf(fingers, e.pointerCount)
             MotionEvent.ACTION_MOVE -> {
                 if (abs(x - x0) > slop || abs(y - y0) > slop) moved = true
                 if (e.pointerCount > 1) {
                     Native.scroll((-(x - lx) * 2).toInt(), ((y - ly) * 2).toInt())
+                    scrolled += abs(x - lx) + abs(y - ly) // like a wheel
+                    if (scrolled >= notch) {
+                        scrolled %= notch
+                        feel(HapticFeedbackConstants.CLOCK_TICK)
+                    }
                 } else if (moved && fingers == 1) {
                     restX += (x - lx) * 1.4f
                     restY += (y - ly) * 1.4f
@@ -130,6 +145,7 @@ class TouchpadView(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 if (dragging) {
                     Native.button(Native.BTN_LEFT, false)
+                    feel(HapticFeedbackConstants.CONTEXT_CLICK)
                 } else if (!moved) {
                     click(if (fingers > 1) Native.BTN_RIGHT else Native.BTN_LEFT)
                     if (fingers == 1) lastTap = e.eventTime

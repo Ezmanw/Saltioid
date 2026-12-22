@@ -30,6 +30,8 @@
 #include <unistd.h>
 #include <linux/vm_sockets.h>
 
+#include "follow.h"
+
 #define UNIT "saltioid-session.service"
 #define PANEL "/run/saltioid/panel"
 #define UNIT_PATH "/run/systemd/system/" UNIT
@@ -470,6 +472,12 @@ int main(void)
 	struct pollfd p[2] = { { listen_on(5000), POLLIN, 0 }, { listen_on(5001), POLLIN, 0 } };
 
 	signal(SIGPIPE, SIG_IGN);
+	if (!fork()) {
+		close(p[0].fd);
+		close(p[1].fd);
+		follow_screen();
+		_exit(1);
+	}
 	for (;;) {
 		if (poll(p, 2, 1000) < 0 && errno != EINTR)
 			return 1;

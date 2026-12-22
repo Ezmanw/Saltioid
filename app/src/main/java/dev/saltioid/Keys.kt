@@ -5,6 +5,8 @@ import android.view.KeyEvent
 /** Linux key codes (input-event-codes.h) for Android's. */
 object Keys {
     const val SHIFT = 42
+    const val CTRL = 29
+    const val ALT = 56
     const val BACK = 158
     const val META = 125
 

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Presentation
 import android.content.Context
 import android.content.res.Resources
+import android.graphics.Rect
 import android.hardware.display.DeviceProductInfo
 import android.hardware.display.DisplayManager
 import android.os.Bundle
@@ -11,6 +12,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.RoundedCorner
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowInsets
@@ -28,7 +30,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -36,6 +38,8 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -57,6 +61,17 @@ fun Context.screenMode(): Mode {
     return Mode(b.width(), b.height(), (b.width() / m.xdpi * 25.4f).toInt(), (b.height() / m.ydpi * 25.4f).toInt())
 }
 
+/** Where [r] is with the phone upright, when it is turned by [rotation] and [w] x [h]: Phosh wants to know it that way. */
+fun upright(r: IntArray, rotation: Int, w: Int, h: Int): IntArray {
+    val (x, y, rw, rh) = r
+    return when (rotation) {
+        Surface.ROTATION_90 -> intArrayOf(h - y - rh, x, rh, rw)
+        Surface.ROTATION_180 -> intArrayOf(w - x - rw, h - y - rh, rw, rh)
+        Surface.ROTATION_270 -> intArrayOf(y, w - x - rw, rh, rw)
+        else -> r
+    }
+}
+
 /** The camera and the round corners, for the desktop: "w h mmw mmh radius scale" and a line for each cutout, "x y w h". */
 fun Activity.panel(): List<String> {
     val m = screenMode()
@@ -68,8 +83,11 @@ fun Activity.panel(): List<String> {
     val scale = (minOf(m.w, m.h).toFloat() / across).roundToInt().coerceAtLeast(1)
     if (d == null || MirrorHost.client.value != null) return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} 0 $scale")
     val radius = d.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
-    return listOf("${m.w} ${m.h} ${m.mmW} ${m.mmH} $radius $scale") +
-        d.cutout?.boundingRects.orEmpty().map { "${it.left} ${it.top} ${it.width()} ${it.height()}" }
+    val turned = d.rotation == Surface.ROTATION_90 || d.rotation == Surface.ROTATION_270
+    val size = if (turned) "${m.h} ${m.w} ${m.mmH} ${m.mmW}" else "${m.w} ${m.h} ${m.mmW} ${m.mmH}"
+    return listOf("$size $radius $scale") + d.cutout?.boundingRects.orEmpty().map {
+        upright(intArrayOf(it.left, it.top, it.width(), it.height()), d.rotation, m.w, m.h).joinToString(" ")
+    }
 }
 
 private fun guestPicture() = Native.pictureSize().let { (it shr 32).toInt() to it.toInt() }
@@ -113,6 +131,8 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
     private lateinit var root: FrameLayout
     private var monitor: Presentation? = null
     private var elsewhere: Boolean? = null
+    private var hinge: Rect? = null // across the screen, half opened: a laptop
+    private var deck: View? = null
     private val displays by lazy { getSystemService(DisplayManager::class.java) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -123,6 +143,13 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         displays.registerDisplayListener(this, null)
         lifecycleScope.launch { Outside.wanted.collect { arrange() } }
         lifecycleScope.launch { MirrorHost.client.collect { arrange() } }
+        lifecycleScope.launch {
+            WindowInfoTracker.getOrCreate(this@DesktopActivity).windowLayoutInfo(this@DesktopActivity).collect { i ->
+                hinge = i.displayFeatures.filterIsInstance<FoldingFeature>()
+                    .firstOrNull { it.state == FoldingFeature.State.HALF_OPENED && it.orientation == FoldingFeature.Orientation.HORIZONTAL }?.bounds
+                fold()
+            }
+        }
         lifecycleScope.launch {
             var drawn: String? = null
             var n = 0
@@ -158,7 +185,20 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         if (away == elsewhere) return
         elsewhere = away
         root.removeAllViews()
+        deck = null
         root.addView(if (away) touchpad() else phone())
+        fold()
+    }
+
+    /** Linux takes the part above the hinge as its whole screen, or all of it. */
+    private fun fold() {
+        val h = hinge.takeIf { elsewhere == false }
+        val screen = root.getChildAt(0) ?: return
+        deck?.let(root::removeView)
+        deck = null
+        screen.layoutParams = FrameLayout.LayoutParams(-1, h?.top ?: -1)
+        if (h == null) return
+        deck = laptopDeck(this).also { root.addView(it, FrameLayout.LayoutParams(-1, -1).apply { topMargin = h.bottom }) }
     }
 
     private fun phone() = DisplayView(this, GuestInput, ::guestPicture).apply {
@@ -226,7 +266,7 @@ private class Monitor(context: Context, display: Display) : Presentation(context
 
 @Composable
 private fun Touchpad(pad: View, onKeyboard: () -> Unit, onHere: () -> Unit, onClose: () -> Unit) {
-    Surface(Modifier.fillMaxSize()) {
+    M3Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
             Text("Linux is on the other screen. Tap to click, two fingers to scroll or right-click, tap and hold to drag.")
             Card(Modifier.fillMaxWidth().weight(1f)) { AndroidView({ pad }, Modifier.fillMaxSize()) }

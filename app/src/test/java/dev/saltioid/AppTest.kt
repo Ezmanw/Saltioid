@@ -185,4 +185,38 @@ class AppTest {
         )
         for ((k, v) in want) assertEquals(v, Keys.fromKeyCode(k))
     }
+
+    @Test fun cameraIsWhereItIsWhenUpright() {
+        val camera = listOf(490, 15, 110, 100) // on a 1080 x 2640 screen
+        fun at(x: Int, y: Int, w: Int, h: Int, rotation: Int, sw: Int, sh: Int) = upright(intArrayOf(x, y, w, h), rotation, sw, sh).toList()
+        assertEquals(camera, at(490, 15, 110, 100, android.view.Surface.ROTATION_0, 1080, 2640))
+        assertEquals(camera, at(15, 480, 100, 110, android.view.Surface.ROTATION_90, 2640, 1080))
+        assertEquals(camera, at(480, 2525, 110, 100, android.view.Surface.ROTATION_180, 1080, 2640))
+        assertEquals(camera, at(2525, 490, 100, 110, android.view.Surface.ROTATION_270, 2640, 1080))
+    }
+
+    private fun typed(vararg steps: String): String { // "+a" presses the key labelled a, "-a" lets it go
+        val out = StringBuilder()
+        val st = DeckState { c, d -> out.append(if (d) "+" else "-").append(c).append(' ') }
+        val keys = DeckKeyboard.rows.flatten()
+        for (s in steps) keys.first { it.label == s.drop(1) }.let { if (s[0] == '+') st.press(it) else st.release(it) }
+        return out.toString().trim()
+    }
+
+    @Test fun laptopKeys() {
+        assertEquals("+30 -30", typed("+a", "-a"))
+        assertEquals("held", "+29 +46 -46 -29", typed("+Ctrl", "+c", "-c", "-Ctrl"))
+        assertEquals("tapped before", "+29 +46 -46 -29", typed("+Ctrl", "-Ctrl", "+c", "-c"))
+        assertEquals("two of them", listOf("+29", "+42", "+20", "-20", "-29", "-42"), typed("+Ctrl", "-Ctrl", "+Shift", "-Shift", "+t", "-t").split(" ").let { it.take(4) + it.drop(4).sorted() })
+        assertEquals("taken back", "+42 -42 +30 -30", typed("+Shift", "-Shift", "+Shift", "-Shift", "+a", "-a"))
+        assertEquals("Fn is not sent", "+59 -59 +2 -2", typed("+Fn", "-Fn", "+1", "-1", "+1", "-1"))
+        assertEquals("Fn let go first", "+12 -12", typed("+Fn", "+w", "-Fn", "-w"))
+        val codes = DeckKeyboard.rows.flatten().flatMap { listOfNotNull(it.code, it.fn?.code) }
+        assertEquals("no key twice", codes.size, codes.toSet().size)
+    }
+
+    @Test fun laptopDeckShot() {
+        ui.runOnUiThread { ui.activity.setContentView(laptopDeck(ui.activity), android.view.ViewGroup.LayoutParams(-1, (425 * 2))) }
+        shot("laptop")
+    }
 }
