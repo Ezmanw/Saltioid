@@ -124,8 +124,11 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         lifecycleScope.launch { Outside.wanted.collect { arrange() } }
         lifecycleScope.launch { MirrorHost.client.collect { arrange() } }
         lifecycleScope.launch {
+            var drawn: String? = null
+            var n = 0
             while (true) { // logged out, or the desktop crashed
                 delay(3000)
+                if (drawn == null && ++n < 40) drawn = Engine.request("RENDERER")?.also { Engine.log("Linux draws with: $it") }
                 if (Engine.request("STATUS") in listOf("inactive", "failed")) finish()
             }
         }

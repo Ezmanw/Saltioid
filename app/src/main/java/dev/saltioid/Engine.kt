@@ -80,6 +80,7 @@ object Engine {
         )
         if (display) {
             args += "virtio_uml.device=$run/gpu:16"
+            args += "virtio_gpu.panel=1" // built in, or Phosh ignores the camera cutout
             for (d in listOf("touch", "kbd", "mouse")) args += "virtio_uml.device=$run/$d:18"
             args += "virtio_uml.device=$run/vsock:19"
         }

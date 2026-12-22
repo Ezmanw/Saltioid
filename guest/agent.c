@@ -2,7 +2,7 @@
 /*
  * Saltioid's helper inside the guest. The app reaches it over vsock:
  *   port 5000  one request per connection, lines of text, answer ends with EOF
- *              PING | PANEL\n<w> <h> <mm w> <mm h> <corner radius> <scale>\n<cutout: x y w h>... | SESSIONS | STATUS | LOGOUT | POWEROFF
+ *              PING | PANEL\n<w> <h> <mm w> <mm h> <corner radius> <scale>\n<cutout: x y w h>... | SESSIONS | STATUS | RENDERER | LOGOUT | POWEROFF
  *              LOGIN\n<user>\n<password>\n<session id>
  *   port 5001  a terminal: SHELL\n<user>\n<password>\n<cols> <rows>\n, answered by one
  *              line (OK or ERR ...), then raw output one way and frames the other:
@@ -246,8 +246,8 @@ static void login(int fd, const char *user, const char *pass, const char *id)
  * the board's name among the ones built into gmobile; GLib can add files to those.
  */
 /*
- * Phosh's own settings force 720x1440 on every virtual display. Ours take the
- * size the screen really has, unless the user has written some.
+ * Phosh's own settings may know another phone's DSI-1. Ours take the size
+ * the screen really has, unless the user has written some.
  */
 static void phoc_ini(int scale)
 {
@@ -267,7 +267,7 @@ static void phoc_ini(int scale)
 	if (!f)
 		return;
 	fprintf(f, "%s at every log-in. Remove this line to keep your changes.\n"
-		"[output:Virtual-1]\nscale = %d\n", ours, scale);
+		"[output:DSI-1]\nscale = %d\n", ours, scale);
 	fclose(f);
 }
 
@@ -322,6 +322,9 @@ static void control(int fd)
 			say(fd, "%s\t%s\n", list[i].id, list[i].name[0] ? list[i].name : list[i].id);
 	} else if (!strcmp(l[0], "STATUS")) {
 		run((char *[]){ "systemctl", "is-active", UNIT, NULL }, st, sizeof(st));
+		say(fd, "%s\n", st);
+	} else if (!strcmp(l[0], "RENDERER")) {	/* as wlroots says; empty for other desktops */
+		run((char *[]){ "sh", "-c", "journalctl -b -o cat | sed -n 's/.*GL renderer: //p' | tail -n 1", NULL }, st, sizeof(st));
 		say(fd, "%s\n", st);
 	} else if (!strcmp(l[0], "LOGIN")) {
 		login(fd, l[1], l[2], l[3]);
