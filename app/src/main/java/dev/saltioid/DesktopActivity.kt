@@ -32,7 +32,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
@@ -284,6 +288,12 @@ private fun Touchpad(pad: View, onKeyboard: () -> Unit, onHere: () -> Unit, onCl
     M3Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
             Text("Linux is on the other screen. Tap to click, two fingers to scroll or right-click, tap and hold to drag.")
+            val timing by MirrorHost.timing.collectAsState()
+            val logs by Engine.logs.collectAsState()
+            if (timing.isNotEmpty()) {
+                val screen = remember(logs) { logs.lastOrNull { "screen: " in it && "per frame" in it }?.substringAfter("screen: ") }
+                Text(listOfNotNull(timing, screen).joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+            }
             Card(Modifier.fillMaxWidth().weight(1f)) { AndroidView({ pad }, Modifier.fillMaxSize()) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onKeyboard) { Text("Keyboard") }

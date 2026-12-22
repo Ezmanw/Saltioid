@@ -499,4 +499,17 @@ class AppTest {
         }
         assertEquals(phone, c.linuxMode())
     }
+
+    @Test fun timingSaysWhereTheTimeGoes() {
+        var t = 0L
+        val x = Timing { t }
+        assertEquals(null, x.report())
+        repeat(100) { x.sent(8000, 500, 25_000); x.arrived(6000, 7000) }
+        assertEquals("too soon", null, x.report())
+        t = 2_000_000_000
+        assertEquals("Encode 8.0 ms, send 0.5 ms, Wi-Fi there and back 6.0 ms, decode 7.0 ms. 50 frames/s, 10.0 Mbit/s", x.report())
+        x.sent(1, 1, 1); x.arrived(1000, 0)
+        t = 4_000_000_000
+        assertTrue("an older tablet", x.report()!!.contains("decode ?"))
+    }
 }
