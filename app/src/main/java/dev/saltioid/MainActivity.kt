@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -71,7 +73,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Page { Home, Distro, Desktop, Account, Mirror }
+private enum class Page { Home, Distro, Desktop, Account, Mirror, Settings }
 
 @Composable
 fun Root() {
@@ -99,6 +101,7 @@ fun Root() {
     when {
         s is State.Installing -> InstallScreen(s)
         page == Page.Mirror -> MirrorScreen { page = Page.Home }
+        page == Page.Settings -> SettingsScreen { page = Page.Home }
         page == Page.Distro || (page == Page.Home && first) -> {
             val failed = (s as? State.Failed)?.why
             WelcomeScreen(first, failed, { page = Page.Home }, { page = Page.Mirror }) { distro = it.id; page = Page.Desktop }
@@ -119,7 +122,7 @@ fun Root() {
         else -> {
             val sys = ready.find { it.id == current } ?: ready.last()
             LaunchedEffect(sys.id) { Engine.boot(c.applicationContext, sys.id, c.screenMode()) }
-            LoginScreen(sys, ready, s, { current = it }, { page = Page.Distro }, { page = Page.Mirror })
+            LoginScreen(sys, ready, s, { current = it }, { page = Page.Distro }, { page = Page.Mirror }, { page = Page.Settings })
         }
     }
 }
@@ -127,11 +130,11 @@ fun Root() {
 /** Title, back or another button, and a scrolling column that stays narrow on tablets. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Page(title: String, nav: @Composable () -> Unit = {}, pinned: @Composable ColumnScope.() -> Unit = {}, body: @Composable ColumnScope.() -> Unit) {
+private fun Page(title: String, nav: @Composable () -> Unit = {}, action: @Composable () -> Unit = {}, pinned: @Composable ColumnScope.() -> Unit = {}, body: @Composable ColumnScope.() -> Unit) {
     // pinned: stays in view while the rest scrolls
     Scaffold(topBar = {
         Column {
-            LargeTopAppBar({ Text(title) }, navigationIcon = nav)
+            LargeTopAppBar({ Text(title) }, navigationIcon = nav, actions = { action() })
             Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp), content = pinned)
         }
     }) { pad ->
@@ -263,7 +266,8 @@ private fun ProcessLimitHint() {
 @Composable
 fun LoginScreen(
     sys: LinuxSystem, all: List<LinuxSystem>, state: State,
-    onSwitch: (String) -> Unit, onAdd: () -> Unit, onMirror: () -> Unit,
+    onSwitch: (String) -> Unit, onAdd: () -> Unit, onMirror: () -> Unit, onSettings: () -> Unit,
+    tablet: Boolean = remember { Prefs.tablet },
 ) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -296,7 +300,11 @@ fun LoginScreen(
             }
         }
     }
-    Page("Hello, ${sys.user}", { IconButton({ sheet = true }) { Icon(Icons.Default.Add, "Systems") } }) {
+    Page(
+        "Hello, ${sys.user}",
+        { IconButton({ sheet = true }) { Icon(Icons.Default.Add, "Systems") } },
+        { IconButton(onSettings) { Icon(Icons.Default.Settings, "Settings") } },
+    ) {
         Text(sys.name, style = MaterialTheme.typography.titleMedium)
         when {
             state is State.Failed && state.id == sys.id -> {
@@ -324,7 +332,7 @@ fun LoginScreen(
         Button(::login, Modifier.fillMaxWidth(), enabled = ready != null && !busy && password.isNotEmpty()) {
             Text(if (busy) "Logging in" else "Log in")
         }
-        if (ready != null) TabletCard()
+        if (tablet && ready != null) TabletSwitch()
         ProcessLimitHint()
         val logs by Engine.logs.collectAsState()
         Logs(logs)
@@ -334,25 +342,41 @@ fun LoginScreen(
     }
 }
 
+/** Only here when Settings says so. */
 @Composable
-private fun TabletCard() {
+private fun TabletSwitch() {
     val c = LocalContext.current
     val code by MirrorHost.code.collectAsState()
     val client by MirrorHost.client.collectAsState()
-    Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Use a tablet as the screen", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    when {
-                        client != null -> "Connected"
-                        code != null -> "Open Saltioid on the tablet and enter $code"
-                        else -> "This phone runs Linux, the tablet shows it"
-                    },
-                )
-            }
-            Switch(code != null, { if (it) MirrorHost.start(c.applicationContext) else MirrorHost.stop() })
-        }
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Text("Tablet", Modifier.weight(1f))
+        Text(if (client != null) "Connected" else code.orEmpty(), color = MaterialTheme.colorScheme.primary)
+        Switch(code != null, { if (it) MirrorHost.start(c.applicationContext) else MirrorHost.stop() })
+    }
+}
+
+object Prefs {
+    private val p get() = App.app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    var tablet: Boolean
+        get() = p.getBoolean("tablet", false)
+        set(v) = p.edit().putBoolean("tablet", v).apply()
+}
+
+@Composable
+fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { Prefs.tablet = it }, onBack: () -> Unit) {
+    var tablet by remember { mutableStateOf(initial) }
+    fun set(on: Boolean) {
+        tablet = on
+        save(on)
+        if (!on) MirrorHost.stop()
+    }
+    Page("Settings", { Back(onBack) }) {
+        ListItem(
+            { Text("Tablet as the screen") },
+            Modifier.toggleable(tablet, role = Role.Switch, onValueChange = ::set),
+            supportingContent = { Text("Adds a switch to the log-in screen. Open Saltioid on the tablet and enter the code beside it.") },
+            trailingContent = { Switch(tablet, null) },
+        )
     }
 }
 
@@ -396,7 +420,7 @@ fun MirrorScreen(onBack: () -> Unit) {
     var code by rememberSaveable { mutableStateOf("") }
     Page("Mirror mode", { Back(onBack) }) {
         Text("This device becomes the screen. The phone still runs everything.")
-        Text("On the phone, log-in screen: turn on \"Use a tablet as the screen\". Both need the same Wi-Fi.")
+        Text("On the phone, turn on \"Tablet as the screen\" in Settings, then the Tablet switch on the log-in screen. Both need the same Wi-Fi.")
         OutlinedTextField(code, { code = it.uppercase() }, Modifier.fillMaxWidth(), label = { Text("Code from the phone") }, singleLine = true)
         if (phones.isEmpty()) {
             LinearProgressIndicator(Modifier.fillMaxWidth())

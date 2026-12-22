@@ -80,7 +80,8 @@ class AppTest {
 
     @Test fun login() {
         val ready = State.Ready("a", listOf(Session("sway", "Sway"), Session("phosh", "Phosh")))
-        ui.setContent { SaltioidTheme { LoginScreen(sys, listOf(sys), ready, {}, {}, {}) } }
+        ui.setContent { SaltioidTheme { LoginScreen(sys, listOf(sys), ready, {}, {}, {}, {}, tablet = false) } }
+        ui.onNodeWithText("Tablet").assertDoesNotExist()
         ui.onNodeWithText("Log in").assertIsNotEnabled()
         ui.onNodeWithText("Phosh").assertExists() // the one that was installed is chosen
         ui.onNodeWithText("Password").performTextInput("x")
@@ -88,6 +89,20 @@ class AppTest {
         shot("login")
         ui.onNodeWithContentDescription("Systems").performClick()
         ui.onNodeWithText("Add a system").assertExists()
+    }
+
+    @Test fun tabletSwitchWhenEnabled() {
+        ui.setContent { SaltioidTheme { LoginScreen(sys, listOf(sys), State.Ready("a", emptyList()), {}, {}, {}, {}, tablet = true) } }
+        ui.onNodeWithText("Tablet").assertExists()
+        shot("login-tablet")
+    }
+
+    @Test fun settings() {
+        var on = false
+        ui.setContent { SaltioidTheme { SettingsScreen(false, { on = it }) {} } }
+        ui.onNodeWithText("Tablet as the screen").performClick()
+        assertTrue(on)
+        shot("settings")
     }
 
     private fun pair(a: String, b: String): Pair<SecureChannel, SecureChannel> {
