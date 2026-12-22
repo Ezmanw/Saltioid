@@ -227,21 +227,22 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    private val typist = Typist(GuestInput::key)
+
     /** Linux gets every key but volume, mute and the like. */
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (typist.type(e)) return true
         if (e.keyCode == KeyEvent.KEYCODE_BACK && e.source and android.view.InputDevice.SOURCE_KEYBOARD == 0) {
             if (e.repeatCount == 0) Native.key(Keys.BACK, e.action == KeyEvent.ACTION_DOWN)
             return true
         }
-        val code = if (e.isSystem) 0 else Keys.of(e)
-        if (code == 0) return super.dispatchKeyEvent(e)
-        if (e.repeatCount > 0) return true // the desktop repeats keys itself
-        // On-screen keyboards say "capital A" without ever pressing shift
-        val shift = e.isShiftPressed && e.scanCode == 0 && code != Keys.SHIFT
-        if (shift && e.action == KeyEvent.ACTION_DOWN) Native.key(Keys.SHIFT, true)
-        Native.key(code, e.action == KeyEvent.ACTION_DOWN)
-        if (shift && e.action == KeyEvent.ACTION_UP) Native.key(Keys.SHIFT, false)
-        return true
+        return super.dispatchKeyEvent(e)
+    }
+
+    override fun onWindowFocusChanged(has: Boolean) {
+        super.onWindowFocusChanged(has)
+        grabSuperKey(has)
+        if (!has) typist.releaseAll()
     }
 }
 

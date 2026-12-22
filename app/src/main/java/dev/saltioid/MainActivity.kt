@@ -46,6 +46,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +60,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -85,7 +88,7 @@ fun Root() {
     val list by App.systems.list.collectAsState()
     val state by Engine.state.collectAsState()
     val ready = list.filter { it.ready }
-    var page by rememberSaveable { mutableStateOf(Page.Home) }
+    var page by rememberSaveable { mutableStateOf(if (Prefs.mirrorFirst) Page.Mirror else Page.Home) }
     var distro by rememberSaveable { mutableStateOf("") }
     var desktop by rememberSaveable { mutableStateOf("") }
     var current by rememberSaveable { mutableStateOf<String?>(null) }
@@ -386,11 +389,42 @@ private fun TabletSwitch() {
 }
 
 object Prefs {
-    private val p get() = App.app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    var context: () -> android.content.Context = { App.app } // tests have another
+    private val p get() = context().getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+
+    /** GB for Linux, 0: decide for me. */
+    var memory: Int
+        get() = p.getInt("memory", 0)
+        set(v) = p.edit().putInt("memory", v).apply()
+
+    /** This device is a screen for another one: open there. */
+    var mirrorFirst: Boolean
+        get() = p.getBoolean("mirrorFirst", false)
+        set(v) = p.edit().putBoolean("mirrorFirst", v).apply()
+
+    /** Processor cores for Linux, 0: all. */
+    var cores: Int
+        get() = p.getInt("cores", 0)
+        set(v) = p.edit().putInt("cores", v).apply()
     var tablet: Boolean
         get() = p.getBoolean("tablet", false)
         set(v) = p.edit().putBoolean("tablet", v).apply()
 }
+
+@Composable
+private fun Amount(name: String, now: String, about: String, value: Int, range: IntRange, onChange: (Int) -> Unit, onDone: () -> Unit) = ListItem(
+    { Text(name) },
+    supportingContent = {
+        Column {
+            Text(now)
+            Slider(
+                value.toFloat(), { onChange(Math.round(it)) }, Modifier.semantics { contentDescription = name },
+                valueRange = range.first.toFloat()..range.last.toFloat(), steps = (range.last - range.first - 1).coerceAtLeast(0), onValueChangeFinished = onDone,
+            )
+            Text(about)
+        }
+    },
+)
 
 @Composable
 fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { Prefs.tablet = it }, onBack: () -> Unit) {
@@ -404,17 +438,44 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
         ListItem(
             { Text("Tablet as the screen") },
             Modifier.toggleable(tablet, role = Role.Switch, onValueChange = ::set),
-            supportingContent = { Text("Adds a switch to the log-in screen. Open Saltioid on the tablet and enter the code beside it.") },
+            supportingContent = { Text("Adds a switch to the log-in screen. Open Saltioid on the tablet and enter the code beside it. It is only needed the first time.") },
             trailingContent = { Switch(tablet, null) },
+        )
+        val c = LocalContext.current
+        val total = remember { Engine.totalMemory(c) }
+        var gb by remember { mutableIntStateOf(Prefs.memory) }
+        val most = Engine.mostMemory(total)
+        Amount(
+            "Memory for Linux", if (gb == 0) "Automatic: %.1f GB".format(Engine.autoMemory(total) / 1024f) else "${minOf(gb, most)} GB",
+            "From the next start of a system. If Android closes Saltioid or other apps, use less.",
+            if (gb == 0) 1 else minOf(gb, most), 1..most, { gb = if (it < 2) 0 else it }, // the leftmost place is automatic
+        ) { Prefs.memory = gb }
+        val all = Engine.allCores()
+        var cores by remember { mutableIntStateOf(Prefs.cores.let { if (it == 0) all else minOf(it, all) }) }
+        if (all > 1) Amount(
+            "Processor cores for Linux", if (cores == all) "All $all" else "$cores of $all", "From the next start of a system. Fewer keep the phone cooler.",
+            cores, 1..all, { cores = it },
+        ) { Prefs.cores = if (cores == all) 0 else cores }
+        var tablets by remember { mutableStateOf(Pairs.tablets().size) }
+        if (tablets > 0) ListItem(
+            { Text("Forget tablets") }, Modifier.clickable { Pairs.forgetTablets(); tablets = 0 },
+            supportingContent = { Text("$tablets can connect without the code") },
         )
     }
 }
+
+/** Material's "folder"; the small icon set does not have it. */
+private val FolderIcon = androidx.compose.ui.graphics.vector.ImageVector.Builder("folder", 24.dp, 24.dp, 24f, 24f).addPath(
+    androidx.compose.ui.graphics.vector.addPathNodes("M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"),
+    fill = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Black),
+).build()
 
 @Composable
 fun SystemsSheet(
     sys: LinuxSystem, all: List<LinuxSystem>, onSwitch: (String) -> Unit, onAdd: () -> Unit, onMirror: () -> Unit,
     onRename: (String, String) -> Unit = { id, name -> App.systems.rename(id, name) },
 ) {
+    val c = LocalContext.current
     var doomed by remember { mutableStateOf<LinuxSystem?>(null) }
     var renamed by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("") }
@@ -441,6 +502,7 @@ fun SystemsSheet(
                 leadingContent = { RadioButton(s.id == sys.id, null) },
                 trailingContent = {
                     Row {
+                        IconButton({ openFiles(c, s.id) }, enabled = s.ready) { Icon(FolderIcon, "Files of ${s.name}") }
                         IconButton({ name = s.name; renamed = s.id }) { Icon(Icons.Default.Edit, "Rename ${s.name}") }
                         IconButton({ doomed = s }) { Icon(Icons.Default.Delete, "Delete ${s.name}") }
                     }
@@ -457,6 +519,7 @@ fun SystemsSheet(
                 TextButton({
                     doomed = null
                     scope.launch {
+                        Engine.closeFiles()
                         if (s.id == sys.id) Engine.shutdown()
                         App.systems.delete(s.id)
                     }
@@ -475,17 +538,42 @@ fun MirrorScreen(onBack: () -> Unit) {
     val phones by finder.phones.collectAsState()
     var code by rememberSaveable { mutableStateOf("") }
     Page("Mirror mode", { Back(onBack) }) {
+        var known by remember { mutableStateOf(emptySet<String>()) }
+        // Also after coming back, when they have just met
+        var always by remember { mutableStateOf(Prefs.mirrorFirst) }
+        val auto = remember { AutoConnect() }
+        fun connect(p: Phone) = c.startActivity(
+            Intent(c, MirrorActivity::class.java).putExtra("address", p.address).putExtra("port", p.port).putExtra("code", code).putExtra("phone", p.id),
+        )
+        androidx.lifecycle.compose.LifecycleResumeEffect(phones) {
+            known = phones.mapNotNull { p -> p.id?.takeIf { Pairs.phone(it) != null } }.toSet()
+            auto.pick(phones, known)?.let { if (always) connect(it) }
+            onPauseOrDispose { }
+        }
         Text("This device becomes the screen. The phone still runs everything.")
         Text("On the phone, turn on \"Tablet as the screen\" in Settings, then the Tablet switch on the log-in screen. Both need the same Wi-Fi.")
-        OutlinedTextField(code, { code = it.uppercase() }, Modifier.fillMaxWidth(), label = { Text("Code from the phone") }, singleLine = true)
+        OutlinedTextField(code, { code = it.uppercase() }, Modifier.fillMaxWidth(), label = { Text("Code from the phone") },
+            supportingText = { Text("Only the first time") }, singleLine = true)
         if (phones.isEmpty()) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Looking for phones")
         }
-        for (p in phones) Button({
-            c.startActivity(
-                Intent(c, MirrorActivity::class.java).putExtra("address", p.address).putExtra("port", p.port).putExtra("code", code),
-            )
-        }, Modifier.fillMaxWidth(), enabled = code.count { it.isLetterOrDigit() } == 8) { Text(p.name) }
+        for (p in phones) Button({ connect(p) }, Modifier.fillMaxWidth(), enabled = p.id in known || code.count { it.isLetterOrDigit() } == 8) { Text(p.name) }
+        ListItem(
+            { Text("Always start as a screen") },
+            Modifier.toggleable(always, role = Role.Switch) { always = it; Prefs.mirrorFirst = it },
+            supportingContent = { Text("Saltioid opens here and connects by itself to a phone it knows.") },
+            trailingContent = { Switch(always, null) },
+        )
+    }
+}
+
+/** Each known phone once when it appears, so that leaving it does not bring it right back. */
+class AutoConnect {
+    private var seen = emptySet<String>()
+    fun pick(phones: List<Phone>, known: Set<String>): Phone? {
+        val new = phones.firstOrNull { it.id != null && it.id in known && it.id !in seen }
+        seen = phones.mapNotNull { it.id }.toSet()
+        return new
     }
 }

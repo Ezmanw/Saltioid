@@ -19,12 +19,25 @@ object Native {
     init { System.loadLibrary("saltioid") }
 
     external fun start(dir: String, display: Boolean, w: Int, h: Int, gpu: Boolean): Int
+    /** For a system that only lends out its files. */
+    external fun startFiles(dir: String): Int
     external fun setSurface(out: Int, surface: Surface?)
     external fun setSize(w: Int, h: Int, mmW: Int, mmH: Int)
     external fun touch(slot: Int, x: Int, y: Int, action: Int)
     external fun key(code: Int, down: Boolean)
     external fun mouse(dx: Int, dy: Int)
     external fun button(code: Int, down: Boolean)
+    /** A mouse at a place on the screen, 0..TOUCH_MAX; bit n of [buttons]: BTN_LEFT + n. */
+    external fun pointer(x: Int, y: Int, buttons: Int)
+
+    /** Holds the encoder's picture back; it then goes on with the newest frame. */
+    external fun hold(on: Boolean)
+
+    /** Leaves the pointer out of the encoder's picture. */
+    external fun bare(on: Boolean)
+
+    /** The pointer: width, height, hot x, hot y, then premultiplied ARGB. */
+    external fun cursor(): IntArray?
     external fun scroll(dx: Int, dy: Int)
     external fun vsockConnect(port: Int): Int
     external fun frames(): Long
@@ -34,4 +47,7 @@ object Native {
 
     @JvmStatic
     fun onLog(line: String) = Engine.log(line)
+
+    @JvmStatic
+    fun onCursor() = MirrorHost.cursorChanged()
 }

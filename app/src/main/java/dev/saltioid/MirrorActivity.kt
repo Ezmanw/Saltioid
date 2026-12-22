@@ -1,8 +1,10 @@
 package dev.saltioid
 
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.PointerIcon
 import android.view.SurfaceHolder
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -12,6 +14,8 @@ import java.net.InetAddress
 class MirrorActivity : ComponentActivity() {
     private var client: MirrorClient? = null
     private lateinit var view: DisplayView
+    private var wifi: QuickWifi? = null
+    private val typist = Typist { code, down -> client?.key(code, down) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -19,9 +23,17 @@ class MirrorActivity : ComponentActivity() {
         val sink = object : InputSink {
             override fun touch(slot: Int, x: Int, y: Int, action: Int) { client?.touch(slot, x, y, action) }
             override fun key(code: Int, down: Boolean) { client?.key(code, down) }
+            override fun pointer(x: Int, y: Int, buttons: Int) { client?.pointer(x, y, buttons) }
+            override fun scroll(dx: Int, dy: Int) { client?.scroll(dx, dy) }
         }
         view = DisplayView(this, sink)
         setContentView(view)
+        wifi = QuickWifi(this)
+        // The faster the screen, the sooner it shows a frame that has just come; and no TV-like polishing
+        window.attributes = window.attributes.apply {
+            preferredRefreshRate = runCatching { display?.supportedModes?.maxOfOrNull { it.refreshRate } }.getOrNull() ?: 0f
+            preferMinimalPostProcessing = true
+        }
         view.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) {
                 @Suppress("DEPRECATION") // whole, as an IPv6 address may only work with its network interface
@@ -32,7 +44,7 @@ class MirrorActivity : ComponentActivity() {
                     val d = resources.displayMetrics
                     m.copy(mmW = (m.w / d.xdpi * 25.4f).toInt(), mmH = (m.h / d.ydpi * 25.4f).toInt())
                 }
-                client = MirrorClient(address, intent.getIntExtra("port", 0), intent.getStringExtra("code")!!, mode, h.surface) { why ->
+                client = MirrorClient(address, intent.getIntExtra("port", 0), intent.getStringExtra("code")!!, intent.getStringExtra("phone"), mode, h.surface, ::showCursor) { why ->
                     runOnUiThread {
                         if (why != null) Toast.makeText(this@MirrorActivity, why, Toast.LENGTH_LONG).show()
                         finish()
@@ -44,10 +56,40 @@ class MirrorActivity : ComponentActivity() {
         })
     }
 
-    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        val code = if (e.isSystem) 0 else Keys.of(e)
-        if (code == 0) return super.dispatchKeyEvent(e)
-        if (e.repeatCount == 0) client?.key(code, e.action == KeyEvent.ACTION_DOWN)
-        return true
+    /** Linux' pointer as this tablet's own: it moves with the mouse, not with the video. */
+    private fun showCursor(c: IntArray?) {
+        val icon = c?.let { runCatching { pointerPicture(it, client?.scale ?: 1f) }.getOrNull() }
+        runOnUiThread {
+            view.pointerIcon = icon?.let { (b, x, y) -> PointerIcon.create(b, x, y) } ?: PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL)
+        }
     }
+
+    override fun dispatchKeyEvent(e: KeyEvent) = typist.type(e) || super.dispatchKeyEvent(e)
+
+    override fun onWindowFocusChanged(has: Boolean) {
+        super.onWindowFocusChanged(has)
+        grabSuperKey(has)
+        if (!has) typist.releaseAll()
+    }
+
+    override fun onDestroy() {
+        wifi?.release()
+        super.onDestroy()
+    }
+}
+
+/** [Native.cursor]'s picture and its hot spot. */
+fun pointerPicture(c: IntArray, scale: Float): Triple<Bitmap, Float, Float> {
+    val (w, h, x, y) = c
+    val px = IntArray(w * h) { i ->
+        val p = c[4 + i]
+        val a = p ushr 24
+        fun part(shift: Int) = if (a == 0) 0 else minOf(255, ((p ushr shift and 255) * 255 + a / 2) / a) shl shift
+        a shl 24 or part(16) or part(8) or part(0)
+    }
+    val b = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    val sw = (w * scale).toInt().coerceAtLeast(1)
+    val sh = (h * scale).toInt().coerceAtLeast(1)
+    return Triple(if (sw == w && sh == h) b else Bitmap.createScaledBitmap(b, sw, sh, true),
+        (x * scale).coerceIn(0f, sw - 1f), (y * scale).coerceIn(0f, sh - 1f))
 }

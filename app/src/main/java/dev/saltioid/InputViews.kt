@@ -1,9 +1,15 @@
 package dev.saltioid
 
+import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.text.InputType
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
@@ -16,11 +22,60 @@ import kotlin.math.abs
 interface InputSink {
     fun touch(slot: Int, x: Int, y: Int, action: Int)
     fun key(code: Int, down: Boolean)
+
+    /** A mouse, placed like a touch; bit n of [buttons] is BTN_LEFT + n. */
+    fun pointer(x: Int, y: Int, buttons: Int)
+
+    /** 120 for each notch, up and right. */
+    fun scroll(dx: Int, dy: Int)
 }
 
 object GuestInput : InputSink {
     override fun touch(slot: Int, x: Int, y: Int, action: Int) = Native.touch(slot, x, y, action)
     override fun key(code: Int, down: Boolean) = Native.key(code, down)
+    override fun pointer(x: Int, y: Int, buttons: Int) = Native.pointer(x, y, buttons)
+    override fun scroll(dx: Int, dy: Int) = Native.scroll(dx, dy)
+}
+
+/** A keyboard's keys as Linux knows them. */
+class Typist(private val send: (Int, Boolean) -> Unit) {
+    private val down = LinkedHashSet<Int>()
+
+    private fun key(code: Int, d: Boolean) {
+        if (if (d) down.add(code) else down.remove(code)) send(code, d)
+    }
+
+    /** false: not a key for Linux, such as volume. */
+    fun type(e: KeyEvent): Boolean {
+        // Android's stand-in for a mouse's right button, which arrives by itself as well
+        if (e.keyCode == KeyEvent.KEYCODE_BACK && e.isFromSource(InputDevice.SOURCE_MOUSE)) return true
+        // Tablet keyboards may call Esc "back"
+        val esc = e.keyCode == KeyEvent.KEYCODE_BACK && e.scanCode == 1
+        val code = if (esc) 1 else if (e.isSystem) 0 else Keys.of(e)
+        if (code == 0) return false
+        if (e.repeatCount > 0) return true // the desktop repeats keys itself
+        // On-screen keyboards say "capital A" without ever pressing shift
+        val shift = e.isShiftPressed && e.scanCode == 0 && code != Keys.SHIFT && Keys.SHIFT !in down
+        if (shift && e.action == KeyEvent.ACTION_DOWN) send(Keys.SHIFT, true)
+        key(code, e.action == KeyEvent.ACTION_DOWN)
+        if (shift && e.action == KeyEvent.ACTION_DOWN) send(Keys.SHIFT, false)
+        return true
+    }
+
+    /** Whoever takes the keyboard away does not say which keys are let go. */
+    fun releaseAll() {
+        down.reversed().forEach { send(it, false) }
+        down.clear()
+    }
+}
+
+/** Samsung lets an app have the Super key, which opens the launcher otherwise. */
+fun Activity.grabSuperKey(on: Boolean) {
+    runCatching {
+        val c = Class.forName("com.samsung.android.view.SemWindowManager")
+        c.getMethod("requestMetaKeyEvent", ComponentName::class.java, Boolean::class.javaPrimitiveType)
+            .invoke(c.getMethod("getInstance").invoke(null), componentName, on)
+    }
 }
 
 /**
@@ -46,7 +101,48 @@ class DisplayView(context: Context, private val sink: InputSink, private val pic
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+        // Linux has its own pointer; a second one would only confuse
+        pointerIcon = PointerIcon.getSystemIcon(context, PointerIcon.TYPE_NULL)
     }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER) // at once, not with the next frame
+    }
+
+    private var lx = 0f
+    private var ly = 0f
+    private var sweeping = false
+
+    private fun isMouse(e: MotionEvent) = e.isFromSource(InputDevice.SOURCE_MOUSE) && e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS
+
+    private fun mouse(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_SCROLL -> {
+                sink.scroll((e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120).toInt(), (e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120).toInt())
+                return true
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> return true // also comes before every click
+        }
+        // Two fingers on a touchpad: Android makes it a finger dragging the page
+        val sweep = Build.VERSION.SDK_INT >= 34 && e.classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE
+        if (sweep || sweeping) {
+            if (e.actionMasked == MotionEvent.ACTION_MOVE && sweeping) sink.scroll((-(e.x - lx) * 2).toInt(), ((e.y - ly) * 2).toInt())
+            sweeping = e.actionMasked != MotionEvent.ACTION_UP && e.actionMasked != MotionEvent.ACTION_CANCEL
+            lx = e.x
+            ly = e.y
+            return true
+        }
+        val (w, h) = picture()
+        val (x, y) = onPicture(e.x, e.y, width, height, w, h)
+        // Android counts them in Linux' order: left, right, middle, back, forward
+        val held = if (e.actionMasked == MotionEvent.ACTION_CANCEL) 0 else e.buttonState and 31
+        val pressed = e.actionMasked == MotionEvent.ACTION_DOWN || e.actionMasked == MotionEvent.ACTION_MOVE
+        sink.pointer(x, y, if (held == 0 && pressed) 1 else held)
+        return true
+    }
+
+    override fun onGenericMotionEvent(e: MotionEvent) = if (isMouse(e)) mouse(e) else super.onGenericMotionEvent(e)
 
     // On-screen keyboards then send plain keys
     override fun onCheckIsTextEditor() = true
@@ -63,6 +159,7 @@ class DisplayView(context: Context, private val sink: InputSink, private val pic
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (isMouse(e)) return mouse(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> send(e, e.actionIndex, Native.DOWN)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(e, e.actionIndex, Native.UP)
@@ -102,6 +199,44 @@ class TouchpadView(context: Context) : View(context) {
         return BaseInputConnection(this, false)
     }
 
+    // A mouse cannot reach the other screen by itself, so take its movements
+    private fun takeMouse(e: MotionEvent): Boolean {
+        val mouse = e.isFromSource(InputDevice.SOURCE_MOUSE) && e.device?.supportsSource(InputDevice.SOURCE_TOUCHPAD) != true
+        if (mouse && !hasPointerCapture()) requestPointerCapture()
+        return mouse
+    }
+
+    override fun onGenericMotionEvent(e: MotionEvent) = takeMouse(e) || super.onGenericMotionEvent(e)
+
+    private var held = 0
+
+    override fun onCapturedPointerEvent(e: MotionEvent): Boolean {
+        if (!e.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) return false
+        if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
+            Native.scroll((e.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120).toInt(), (e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120).toInt())
+            return true
+        }
+        if (e.actionMasked == MotionEvent.ACTION_MOVE || e.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
+            restX += (0 until e.historySize).sumOf { e.getHistoricalX(it).toDouble() }.toFloat() + e.x
+            restY += (0 until e.historySize).sumOf { e.getHistoricalY(it).toDouble() }.toFloat() + e.y
+            Native.mouse(restX.toInt(), restY.toInt())
+            restX -= restX.toInt()
+            restY -= restY.toInt()
+        }
+        hold(e.buttonState and 31)
+        return true
+    }
+
+    private fun hold(buttons: Int) {
+        for (i in 0..4) if ((buttons xor held) shr i and 1 != 0) Native.button(Native.BTN_LEFT + i, buttons shr i and 1 != 0)
+        held = buttons
+    }
+
+    override fun onPointerCaptureChange(has: Boolean) {
+        super.onPointerCaptureChange(has)
+        if (!has) hold(0)
+    }
+
     private fun click(button: Int) {
         feel(HapticFeedbackConstants.CONTEXT_CLICK)
         Native.button(button, true)
@@ -109,6 +244,7 @@ class TouchpadView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (takeMouse(e)) return true
         val x = (0 until e.pointerCount).map { e.getX(it) }.average().toFloat()
         val y = (0 until e.pointerCount).map { e.getY(it) }.average().toFloat()
         when (e.actionMasked) {

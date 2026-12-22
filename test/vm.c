@@ -24,6 +24,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -139,6 +140,91 @@ static void ctl(char *t)
 	close(fd);
 }
 
+static bool all(int fd, void *b, size_t n)
+{
+	for (ssize_t r; n; n -= r, b = (char *)b + r)
+		if ((r = read(fd, b, n)) <= 0)
+			return false;
+	return true;
+}
+
+static int file_op(int fd, int op, uint64_t off, uint32_t len, unsigned char *data)
+{
+	unsigned char h[13] = { op }, r[8];
+	int64_t v = 0;
+
+	for (int i = 0; i < 8; i++)
+		h[1 + i] = off >> (56 - 8 * i);
+	for (int i = 0; i < 4; i++)
+		h[9 + i] = len >> (24 - 8 * i);
+	if (write(fd, h, 13) != 13)
+		return -1000;
+	for (uint32_t o = 0; op == 1 && o < len;) {
+		ssize_t k = write(fd, data + o, len - o);
+
+		if (k <= 0)
+			return -1000;
+		o += k;
+	}
+	if (!all(fd, r, 8))
+		return -1000;
+	for (int i = 0; i < 8; i++)
+		v = v << 8 | r[i];
+	if (!op && v > 0 && !all(fd, data, v))
+		return -1000;
+	return v;
+}
+
+/* "files <user> <op> <path> [<path>]"; op COPY writes 40 MB and reads them back */
+static void files(char *t)
+{
+	bool copy = strstr(t, " COPY ");
+	int fd = vsock_connect(5002), n = strlen(t), bad = 0, r;
+	static unsigned char w[1 << 17], b[1 << 17];
+	struct timespec t0, t1, t2;
+	char ok[8] = "";
+
+	if (fd < 0)
+		return say("no channel");
+	if (copy)
+		memcpy(strstr(t, " COPY "), " OPEN ", 6);
+	for (char *c = t; *c; c++)
+		if (*c == ' ')
+			*c = 0;
+	if (write(fd, t, n + 1) < 0)
+		return;
+	if (!copy) {
+		struct pollfd p = { fd, POLLIN, 0 };
+		char c;
+
+		while (poll(&p, 1, 20000) > 0 && read(fd, &c, 1) == 1)
+			putchar(c ? c : '|');
+		printf("\n[dev] end\n");
+		close(fd);
+		return;
+	}
+	all(fd, ok, 3);
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	for (int i = 0; i < 320; i++) {
+		for (int k = 0; k < (int)sizeof(w); k++)
+			w[k] = i * 7 + k * 31 + (k >> 8);
+		bad += file_op(fd, 1, (uint64_t)i << 17, sizeof(w), w) != sizeof(w);
+	}
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	r = file_op(fd, 2, 0, 0, NULL);
+	for (int i = 319; i >= 0; i--) {
+		for (int k = 0; k < (int)sizeof(w); k++)
+			w[k] = i * 7 + k * 31 + (k >> 8);
+		bad += file_op(fd, 0, (uint64_t)i << 17, sizeof(b), b) != sizeof(b) || memcmp(b, w, sizeof(b));
+	}
+	clock_gettime(CLOCK_MONOTONIC, &t2);
+	printf("[dev] copy %s: size %d, %d bad, past the end %d, sync %d, truncate %d; %ld s, %ld s\n", ok, r, bad,
+	       file_op(fd, 0, 1ull << 30, 10, b), file_op(fd, 4, 0, 0, NULL), file_op(fd, 3, 5, 0, NULL),
+	       (long)(t1.tv_sec - t0.tv_sec), (long)(t2.tv_sec - t1.tv_sec));
+	fflush(stdout);
+	close(fd);
+}
+
 static void shell(char *t)
 {
 	char user[80], pass[80], cmd[600];
@@ -213,7 +299,7 @@ int main(void)
 	char *argv[64] = { "/linux", "seccomp=on", "stub_exe=/stub", "uml_dir=/tmp", "con0=fd:0,fd:1",
 		"con=null", "initrd=/initramfs.img", "ubd0=/dev/vda", "virtio_uml.device=/tmp/gpu:16",
 		"virtio_uml.device=/tmp/touch:18", "virtio_uml.device=/tmp/kbd:18",
-		"virtio_uml.device=/tmp/mouse:18", "virtio_uml.device=/tmp/vsock:19",
+		"virtio_uml.device=/tmp/mouse:18", "virtio_uml.device=/tmp/pointer:18", "virtio_uml.device=/tmp/vsock:19",
 		"virtio_uml.device=/tmp/net:1", "net.ifnames=0" }, *a;
 	int n = 0, in[2], fd, st;
 	pthread_t t;
@@ -251,7 +337,8 @@ int main(void)
 	gpu_fd = gpu_listen("/tmp/gpu");
 	pthread_create(&t, NULL, gpu, NULL);
 	if (gpu_fd < 0 || input_start(INPUT_TOUCH, "/tmp/touch", say) || input_start(INPUT_KEYBOARD, "/tmp/kbd", say) ||
-	    input_start(INPUT_MOUSE, "/tmp/mouse", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say))
+	    input_start(INPUT_MOUSE, "/tmp/mouse", say) ||
+	    input_start(INPUT_POINTER, "/tmp/pointer", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say))
 		say("a device did not start");
 	if (pipe(in))
 		return 1;
@@ -270,7 +357,7 @@ int main(void)
 	}
 	for (;;) {
 		struct pollfd p = { 0, POLLIN, 0 };
-		int x, y;
+		int x, y, b;
 
 		if (waitpid(pid, &st, WNOHANG) == pid)
 			break;
@@ -284,6 +371,9 @@ int main(void)
 		} else if (!strncmp(l, "ctl ", 4)) {
 			l[strcspn(l, "\r\n")] = 0;
 			ctl(l + 4);
+		} else if (!strncmp(l, "files ", 6)) {
+			l[strcspn(l, "\r\n")] = 0;
+			files(l + 6);
 		} else if (!strncmp(l, "shell ", 6)) {
 			shell(l + 6);
 		} else if (!strncmp(l, "frame", 5)) {
@@ -298,6 +388,8 @@ int main(void)
 			input_touch(0, x, y, TOUCH_UP);
 		} else if (sscanf(l, "mouse %d %d", &x, &y) == 2) {
 			input_mouse(x, y);
+		} else if (sscanf(l, "point %d %d %d", &x, &y, &b) == 3) {
+			input_pointer(x, y, b);
 		} else if (sscanf(l, "size %d %d", &x, &y) == 2) {
 			gpu_set_size(x, y, 0, 0);
 		}

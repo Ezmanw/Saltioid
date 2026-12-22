@@ -2,7 +2,7 @@
 
 Desktop Linux as an ordinary Android app: no root, no VNC. A real Linux kernel ([Chlorioid](https://github.com/Ezmanw/Chlorioid), User-Mode Linux for arm64) runs inside the app, with the distribution's own systemd and a Wayland desktop on it.
 
-**v1 is a proof of concept.** It works, it is rough, and it has been used on one phone.
+**v1 is a proof of concept.** It works, it is rough, and it has been used on one phone and one tablet.
 
 ## What it does
 
@@ -10,7 +10,11 @@ Desktop Linux as an ordinary Android app: no root, no VNC. A real Linux kernel (
 - Passes touch to Linux as real multi-touch, and 3D through virtio-gpu (virglrenderer on Mesa Zink) to the phone's Vulkan driver.
 - Fills the screen, turns with the phone, and tells Phosh where the camera is.
 - Laptop mode: half open a folding phone and the lower half becomes a keyboard and touchpad.
-- Shows Linux on a monitor, or on a tablet with the app. Neither has been tested on real hardware yet.
+- Turns a tablet with the app into the screen: encrypted H.265 or H.264 over Wi-Fi, with touch, mouse and keyboard going back. The code is only needed once. Use the same version on both.
+- Shows Linux on a monitor. Not tested on real hardware yet.
+- Mice and keyboards work as such, with Linux' own pointer.
+- Settings for how much memory and how many processor cores Linux gets.
+- Your Linux files are in Android's Files app, under Saltioid: a folder for each system, running or not.
 
 ## Install
 
@@ -21,7 +25,6 @@ Android may stop apps with many processes; the app says so when it applies and h
 ## Known problems
 
 - It can be laggy. Each finished frame is copied once from the GPU through memory.
-- Chromium may show a green area in its window. Try `chromium --disable-gpu-rasterization`, then `chromium --disable-gpu`.
 - No sound. The battery shows as unknown.
 
 ## Build

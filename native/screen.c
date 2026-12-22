@@ -20,6 +20,7 @@ static struct {
 	pthread_cond_t wake, done;
 	bool up;
 	void (*log)(const char *msg);
+	void (*changed)(void);
 
 	/* requests */
 	bool want[SCREEN_OUTS];
@@ -31,6 +32,8 @@ static struct {
 	bool cur_new, cur_moved;
 	uint32_t cw, ch;
 	int32_t cx, cy;
+	bool hold, bare, missed;	/* of the encoder */
+	uint32_t *img, iw, ih, hx, hy;	/* the pointer, for screen_cursor() */
 
 	/* the thread's own */
 	EGLDisplay dpy;
@@ -160,7 +163,7 @@ static void upload(void)
 	S.have = true;
 }
 
-static void draw(int i, int32_t cx, int32_t cy, uint32_t cw, uint32_t ch)
+static void draw(int i, bool pointer, int32_t cx, int32_t cy, uint32_t cw, uint32_t ch)
 {
 	EGLint w = 0, h = 0, vw, vh;
 	struct timespec t;
@@ -185,7 +188,7 @@ static void draw(int i, int32_t cx, int32_t cy, uint32_t cw, uint32_t ch)
 	glUniform1f(S.u_flip, S.flip);
 	glUniform1f(S.u_bgr, S.bgr);
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-	if (S.cur_on) {
+	if (S.cur_on && pointer) {
 		glEnable(GL_BLEND);
 		glBindTexture(GL_TEXTURE_2D, S.cur_tex);
 		glUniform4f(S.u_rect, (float)cx / S.tw, (float)cy / S.th, (float)cw / S.tw, (float)ch / S.th);
@@ -208,7 +211,7 @@ static void *thread(void *unused)
 		S.log("screen: OpenGL ES did not start");
 	pthread_mutex_lock(&S.lock);
 	for (;;) {
-		bool dirty = false;
+		bool dirty = false, moved = false, bare, encode;	/* moved: only the pointer */
 		int32_t cx, cy;
 		uint32_t cw, ch;
 
@@ -234,33 +237,41 @@ static void *thread(void *unused)
 			free(S.cur);
 			S.cur = NULL;
 			S.cur_new = false;
-			dirty = true;
+			moved = true;
 		}
 		if (S.cur_moved)
-			dirty = true;
+			moved = true;
 		S.cur_moved = false;
 		cx = S.cx;
 		cy = S.cy;
 		cw = S.cw;
 		ch = S.ch;
 		pthread_cond_broadcast(&S.done);
-		if (!dirty) {
+		bare = S.bare;
+		if (dirty || (moved && !bare))
+			S.missed = true;
+		encode = S.missed && !S.hold;
+		if (encode)
+			S.missed = false;
+		if (!dirty && !moved && !encode) {
 			pthread_cond_wait(&S.wake, &S.lock);
 			continue;
 		}
 		pthread_mutex_unlock(&S.lock);
 		for (int i = 0; ok && S.have && i < SCREEN_OUTS; i++)
-			draw(i, cx, cy, cw, ch);
+			if (i == SCREEN_ENCODER ? encode : dirty || moved)
+				draw(i, i != SCREEN_ENCODER || !bare, cx, cy, cw, ch);
 		pthread_mutex_lock(&S.lock);
 	}
 	return NULL;
 }
 
-void screen_init(void (*log)(const char *msg))
+void screen_init(void (*log)(const char *msg), void (*cursor)(void))
 {
 	pthread_t t;
 
 	S.log = log;
+	S.changed = cursor;
 	if (!S.up && !pthread_create(&t, NULL, thread, NULL))
 		S.up = true;
 }
@@ -286,6 +297,37 @@ uint64_t screen_picture(void)
 	r = (uint64_t)S.tw << 32 | S.th;
 	pthread_mutex_unlock(&S.lock);
 	return r;
+}
+
+static void set(bool *what, bool on)
+{
+	pthread_mutex_lock(&S.lock);
+	if (*what != on) {
+		*what = on;
+		if (what == &S.bare)
+			S.cur_moved = S.missed = true;	/* with or without it now */
+		pthread_cond_signal(&S.wake);
+	}
+	pthread_mutex_unlock(&S.lock);
+}
+
+void screen_hold(bool on) { set(&S.hold, on); }
+void screen_bare(bool on) { set(&S.bare, on); }
+
+uint32_t *screen_cursor(uint32_t *w, uint32_t *h, uint32_t *hot_x, uint32_t *hot_y)
+{
+	uint32_t *p = NULL;
+
+	pthread_mutex_lock(&S.lock);
+	if (S.img && (p = malloc((size_t)S.iw * S.ih * 4))) {
+		memcpy(p, S.img, (size_t)S.iw * S.ih * 4);
+		*w = S.iw;
+		*h = S.ih;
+		*hot_x = S.hx;
+		*hot_y = S.hy;
+	}
+	pthread_mutex_unlock(&S.lock);
+	return p;
 }
 
 unsigned long screen_frames(void) { return S.frames; }
@@ -318,8 +360,19 @@ static void cursor(void *ctx, const void *bgra, uint32_t w, uint32_t h, uint32_t
 		S.ch = h;
 	}
 	S.cur_new = true;
+	free(S.img);
+	S.img = S.cur ? malloc((size_t)w * h * 4) : NULL;
+	if (S.img) {
+		memcpy(S.img, bgra, (size_t)w * h * 4);
+		S.iw = w;
+		S.ih = h;
+		S.hx = hot_x;
+		S.hy = hot_y;
+	}
 	pthread_cond_signal(&S.wake);
 	pthread_mutex_unlock(&S.lock);
+	if (S.changed)
+		S.changed();
 }
 
 static void cursor_at(void *ctx, int32_t x, int32_t y)

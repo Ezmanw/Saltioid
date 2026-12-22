@@ -5,7 +5,7 @@ cd "$(dirname "$0")"; n=$1 k=$2 d=$3; shift 3
 rm -f out/$n.in; mkfifo out/$n.in; truncate -s 32M out/$n.ppm
 (sleep infinity > out/$n.in & echo $! > out/$n.hold)
 # The machine finds its disks last to first: the last one is /dev/vda
-nohup qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a76 -accel tcg,thread=multi -smp ${CPUS:-4} -m ${MEM:-5G} \
+nohup qemu-system-aarch64 -M virt,gic-version=3 -cpu ${CPU:-cortex-a76} -accel tcg,thread=multi -smp ${CPUS:-4} -m ${MEM:-5G} \
 	-nographic -no-reboot -kernel "$k" -initrd out/vm.img \
 	-drive file=out/$n.ppm,format=raw,if=none,id=f,cache=writethrough -device virtio-blk-device,drive=f \
 	-drive file="$d",format=raw,if=none,id=d,cache=unsafe -device virtio-blk-device,drive=d \

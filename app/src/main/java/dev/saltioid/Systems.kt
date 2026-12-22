@@ -54,6 +54,7 @@ class Systems(private val context: Context) {
     fun disk(id: String) = File(dir(id), "disk.img")
 
     private fun reload() {
+        FilesProvider.changed(context)
         list.value = root.listFiles().orEmpty().sortedBy { it.lastModified() }.mapNotNull { d ->
             runCatching {
                 val j = JSONObject(File(d, "system.json").readText())

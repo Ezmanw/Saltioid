@@ -11,17 +11,21 @@ import android.system.OsConstants
 import android.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class App : Application() {
     override fun onCreate() {
@@ -67,21 +71,23 @@ object Engine {
 
     private fun runDir(c: Context) = File(c.cacheDir, "run").apply { mkdirs() }
 
-    private fun kernel(c: Context, id: String, mode: String, memory: Int, display: Boolean): Process {
+    private fun kernel(c: Context, id: String, mode: String, memory: Int, display: Boolean, files: Boolean = false): Process {
         val lib = c.applicationInfo.nativeLibraryDir
         val run = runDir(c)
         val initramfs = File(c.filesDir, "initramfs.img")
         c.assets.open("initramfs.img").use { a -> initramfs.outputStream().use { a.copyTo(it) } }
-        val cpus = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+        val cpus = Prefs.cores.let { if (it == 0) allCores() else minOf(it, allCores()) }
         val args = mutableListOf(
             "$lib/liblinux.so", "mem=${memory}M", "ncpus=$cpus", "seccomp=on", "stub_exe=$lib/libumlstub.so",
             "uml_dir=$run", "con0=fd:0,fd:1", "con=null", "initrd=$initramfs", "ubd0=${App.systems.disk(id)}",
-            "virtio_uml.device=$run/net:1", "net.ifnames=0", "quiet", "saltioid.mode=$mode",
+            "net.ifnames=0", "quiet", "saltioid.mode=$mode",
         )
+        if (!files) args += "virtio_uml.device=$run/net:1"
+        if (files) args += "virtio_uml.device=$run/vsock:19"
         if (display) {
             args += "virtio_uml.device=$run/gpu:16"
             args += "virtio_gpu.panel=1" // built in, or Phosh ignores the camera cutout
-            for (d in listOf("touch", "kbd", "mouse")) args += "virtio_uml.device=$run/$d:18"
+            for (d in listOf("touch", "kbd", "mouse", "pointer")) args += "virtio_uml.device=$run/$d:18"
             args += "virtio_uml.device=$run/vsock:19"
         }
         return ProcessBuilder(args).redirectErrorStream(true).directory(run).apply {
@@ -92,14 +98,28 @@ object Engine {
 
     /** RAM for the guest: a good share, but Android must keep breathing. */
     private fun memory(c: Context): Int {
+        val gb = Prefs.memory
+        return if (gb == 0) autoMemory(totalMemory(c)) else minOf(gb, mostMemory(totalMemory(c))) * 1024
+    }
+
+    /** In MB, a little less than the phone is sold with. */
+    fun totalMemory(c: Context): Int {
         val m = ActivityManager.MemoryInfo()
         c.getSystemService(ActivityManager::class.java).getMemoryInfo(m)
-        return (m.totalMem / 1048576 / 2).toInt().coerceIn(1200, 8192)
+        return (m.totalMem / 1048576).toInt()
     }
+
+    /** The kernel is built for 8. */
+    fun allCores() = Runtime.getRuntime().availableProcessors().coerceIn(1, 8)
+
+    fun autoMemory(total: Int) = (total / 2).coerceIn(1200, 8192)
+
+    /** In GB: what is left when Android has the 3 it cannot do without. */
+    fun mostMemory(total: Int) = (Math.ceil(total / 1024.0).toInt() - 3).coerceAtLeast(2)
 
     /** Device threads that wait for a kernel that never came would block the next start. */
     private fun unstick(c: Context) {
-        for (n in listOf("gpu", "touch", "kbd", "mouse", "vsock", "net")) runCatching {
+        for (n in listOf("gpu", "touch", "kbd", "mouse", "pointer", "vsock", "net")) runCatching {
             LocalSocket().use { it.connect(LocalSocketAddress("${runDir(c)}/$n", LocalSocketAddress.Namespace.FILESYSTEM)) }
         }
     }
@@ -107,13 +127,18 @@ object Engine {
     // ---- installing ----
 
     fun install(c: Context, s: LinuxSystem, password: String) {
+        val before = state.value
         logs.value = emptyList()
         state.value = State.Installing(s.id, 1, "Starting")
         EngineService.start(c)
         scope.launch {
+            claimDisks()
+            if (before is State.Starting || before is State.Ready) shutdown()
+            state.value = State.Installing(s.id, 1, "Starting")
             val r = runCatching { runInstall(c, s, password) }
             process = null
             unstick(c)
+            releaseDisks()
             val why = r.exceptionOrNull()?.message ?: r.getOrNull()
             if (why == null) {
                 App.systems.markReady(s.id)
@@ -164,35 +189,52 @@ object Engine {
 
     // ---- running ----
 
+    private val oneRuns = Mutex()
+
     fun boot(c: Context, id: String, mode: Mode) {
         val now = state.value
         if (now is State.Installing || (now is State.Starting && now.id == id) || (now is State.Ready && now.id == id)) return
         scope.launch {
-            shutdown()
-            logs.value = emptyList()
             state.value = State.Starting(id)
-            EngineService.start(c)
-            val err = Native.start(runDir(c).path, true, mode.w, mode.h, true)
-            if (err != 0) {
-                state.value = State.Failed(id, "The devices did not start: ${Os.strerror(-err)}")
-                return@launch EngineService.stop(c)
+            claimDisks()
+            // The one before takes its devices down when its kernel has ended
+            while (!oneRuns.tryLock()) {
+                shutdown()
+                delay(50)
             }
-            Native.setSize(mode.w, mode.h, mode.mmW, mode.mmH)
-            val p = runCatching { kernel(c, id, "boot", memory(c), true) }.getOrElse {
-                state.value = State.Failed(id, "Linux did not start: ${it.message}")
-                unstick(c)
-                return@launch EngineService.stop(c)
+            try {
+                run(c, id, mode)
+            } finally {
+                oneRuns.unlock()
+                releaseDisks()
             }
-            process = p
-            scope.launch { waitForAgent(id, p) }
-            runCatching { p.inputStream.bufferedReader().forEachLine { log(it) } }
-            val code = p.waitFor()
+        }
+    }
+
+    private suspend fun run(c: Context, id: String, mode: Mode) {
+        logs.value = emptyList()
+        state.value = State.Starting(id)
+        EngineService.start(c)
+        val err = Native.start(runDir(c).path, true, mode.w, mode.h, true)
+        if (err != 0) {
+            state.value = State.Failed(id, "The devices did not start: ${Os.strerror(-err)}")
+            return EngineService.stop(c)
+        }
+        Native.setSize(mode.w, mode.h, mode.mmW, mode.mmH)
+        val p = runCatching { kernel(c, id, "boot", memory(c), true) }.getOrElse {
+            state.value = State.Failed(id, "Linux did not start: ${it.message}")
             unstick(c)
-            if (process === p) {
-                process = null
-                state.value = if (code == 0) State.Off else State.Failed(id, "Linux stopped ($code)")
-                EngineService.stop(c)
-            }
+            return EngineService.stop(c)
+        }
+        process = p
+        scope.launch { waitForAgent(id, p) }
+        runCatching { p.inputStream.bufferedReader().forEachLine { log(it) } }
+        val code = p.waitFor()
+        unstick(c)
+        if (process === p) {
+            process = null
+            state.value = if (code == 0) State.Off else State.Failed(id, "Linux stopped ($code)")
+            EngineService.stop(c)
         }
     }
 
@@ -229,6 +271,87 @@ object Engine {
         val a = request("LOGIN", user, password, session) ?: return "Linux does not answer"
         return if (a == "OK") null else a.removePrefix("ERR ")
     }
+
+    // ---- files of systems that are not running ----
+
+    private class Lender(val id: String, val process: Process) {
+        val users = AtomicInteger()
+        @Volatile var lastUse = System.nanoTime()
+    }
+
+    private val filesLock = Mutex()
+    private var lender: Lender? = null
+
+    /** Systems that are installed, started or stopped right now. Two kernels must never have the same disk. */
+    private var kernels = 0
+
+    /** Before anything else uses a disk; until [releaseDisks] nobody gets files of a system that is not running. */
+    private suspend fun claimDisks() = filesLock.withLock { kernels++; endLending() }
+    private suspend fun releaseDisks() = withContext(NonCancellable) { filesLock.withLock { kernels-- } }
+
+    /** A stream to a system's files, see guest/files.h. */
+    class Lent internal constructor(val fd: ParcelFileDescriptor, private val done: () -> Unit) : java.io.Closeable {
+        override fun close() {
+            runCatching { fd.close() }
+            done()
+        }
+    }
+
+    suspend fun filesOf(c: Context, id: String): Lent = filesLock.withLock {
+        val s = state.value
+        val running = (s as? State.Ready)?.id
+        val l = if (running == id) null else {
+            if (running != null) throw java.io.IOException("Shut down ${App.systems.list.value.find { it.id == running }?.name} first: one system can be open at a time")
+            if (kernels > 0) throw java.io.IOException("Linux is starting or stopping. Try again in a moment")
+            lend(c, id)
+        }
+        val fd = Native.vsockConnect(5002)
+        if (fd < 0) throw java.io.IOException("Linux does not answer")
+        l?.users?.incrementAndGet()
+        Lent(ParcelFileDescriptor.adoptFd(fd)) {
+            l?.lastUse = System.nanoTime()
+            l?.users?.decrementAndGet()
+        }
+    }
+
+    private suspend fun lend(c: Context, id: String): Lender {
+        lender?.let { if (it.id == id && it.process.isAlive) return it else endLending() }
+        val err = Native.startFiles(runDir(c).path)
+        if (err != 0) throw java.io.IOException(Os.strerror(-err))
+        val p = kernel(c, id, "files", 256, display = false, files = true)
+        val l = Lender(id, p)
+        lender = l
+        scope.launch { runCatching { p.inputStream.bufferedReader().forEachLine { log(it) } } }
+        val up = withTimeoutOrNull(20_000) {
+            while (p.isAlive && request("PING") != "OK") delay(150)
+            p.isAlive
+        }
+        if (up != true) {
+            endLending()
+            throw java.io.IOException("The system's disk could not be opened")
+        }
+        l.lastUse = System.nanoTime()
+        scope.launch {
+            while (true) {
+                delay(5000)
+                filesLock.withLock {
+                    if (lender !== l) return@launch
+                    if (!p.isAlive || (l.users.get() == 0 && System.nanoTime() - l.lastUse > 45_000_000_000)) return@launch endLending()
+                }
+            }
+        }
+        return l
+    }
+
+    private suspend fun endLending() {
+        val l = lender ?: return
+        lender = null
+        if (l.process.isAlive) withTimeoutOrNull(3000) { request("POWEROFF") }
+        if (!withContext(Dispatchers.IO) { l.process.waitFor(10, TimeUnit.SECONDS) }) l.process.destroyForcibly().waitFor()
+        unstick(App.app)
+    }
+
+    suspend fun closeFiles() = filesLock.withLock { endLending() }
 
     suspend fun shutdown() {
         val p = process ?: return

@@ -7,6 +7,8 @@
  *   port 5001  a terminal: SHELL\n<user>\n<password>\n<cols> <rows>\n, answered by one
  *              line (OK or ERR ...), then raw output one way and frames the other:
  *              u8 type (0 data, 1 size: u16 cols, u16 rows), u16 length, big endian
+ *   port 5002  files, see files.h
+ * "agent files <root>": only that and POWEROFF, for a system that is not running.
  * Only the host may connect; programs in the guest are refused.
  */
 #define _GNU_SOURCE
@@ -31,6 +33,7 @@
 #include <linux/vm_sockets.h>
 
 #include "follow.h"
+#include "files.h"
 
 #define UNIT "saltioid-session.service"
 #define PANEL "/run/saltioid/panel"
@@ -297,6 +300,8 @@ static bool panel(char *text)
 	return true;
 }
 
+static const char *only_files;	/* the root of a system that is not running */
+
 static void control(int fd)
 {
 	char b[2048], *l[4] = { "", "", "", "" }, *save = NULL, *t, st[80] = "";
@@ -316,6 +321,10 @@ static void control(int fd)
 		l[i++] = t;
 	if (!strcmp(l[0], "PING")) {
 		say(fd, "OK\n");
+	} else if (only_files) {
+		say(fd, strcmp(l[0], "POWEROFF") ? "ERR Not running\n" : "OK\n");
+		if (!strcmp(l[0], "POWEROFF"))
+			kill(getppid(), SIGTERM);	/* init goes on */
 	} else if (!strcmp(l[0], "SESSIONS")) {
 		static struct session list[64];
 
@@ -467,23 +476,28 @@ static int listen_on(unsigned port)
 	return fd;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-	struct pollfd p[2] = { { listen_on(5000), POLLIN, 0 }, { listen_on(5001), POLLIN, 0 } };
+	struct pollfd p[3] = { { listen_on(5000), POLLIN, 0 }, { listen_on(5001), POLLIN, 0 }, { listen_on(5002), POLLIN, 0 } };
 
 	signal(SIGPIPE, SIG_IGN);
-	if (!fork()) {
-		close(p[0].fd);
+	if (argc == 3 && !strcmp(argv[1], "files")) {
+		only_files = argv[2];
 		close(p[1].fd);
+		p[1].fd = -1;
+	}
+	if (!only_files && !fork()) {
+		for (int i = 0; i < 3; i++)
+			close(p[i].fd);
 		follow_screen();
 		_exit(1);
 	}
 	for (;;) {
-		if (poll(p, 2, 1000) < 0 && errno != EINTR)
+		if (poll(p, 3, 1000) < 0 && errno != EINTR)
 			return 1;
 		while (waitpid(-1, NULL, WNOHANG) > 0)
 			;
-		for (int i = 0; i < 2; i++) {
+		for (int i = 0; i < 3; i++) {
 			struct sockaddr_vm a;
 			socklen_t l = sizeof(a);
 			int fd;
@@ -494,9 +508,11 @@ int main(void)
 			if (fd < 0)
 				continue;
 			if (a.svm_cid == VMADDR_CID_HOST && !fork()) {
-				close(p[0].fd);
-				close(p[1].fd);
-				if (i)
+				for (int k = 0; k < 3; k++)
+					close(p[k].fd);
+				if (i == 2)
+					files(fd, only_files ? only_files : "/");
+				else if (i)
 					terminal(fd);
 				else
 					control(fd);

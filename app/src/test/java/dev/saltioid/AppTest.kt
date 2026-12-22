@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -138,12 +139,38 @@ class AppTest {
         shot("login-tablet")
     }
 
+    @org.junit.Before fun prefs() { Prefs.context = { org.robolectric.RuntimeEnvironment.getApplication() } }
+
+    @Test fun memory() {
+        assertEquals("sold as 16 GB", 12, Engine.mostMemory(15_300))
+        assertEquals(7650, Engine.autoMemory(15_300))
+        assertEquals("a small one", 2, Engine.mostMemory(3_600))
+        val c = org.robolectric.RuntimeEnvironment.getApplication()
+        val m = android.app.ActivityManager.MemoryInfo().apply { totalMem = 15_300L * 1048576 }
+        org.robolectric.Shadows.shadowOf(c.getSystemService(android.app.ActivityManager::class.java)).setMemoryInfo(m)
+        ui.setContent { SaltioidTheme { SettingsScreen(false, { }) {} } }
+        ui.onNodeWithText("Automatic: 7.5 GB", substring = true).assertExists()
+        ui.onNodeWithContentDescription("Memory for Linux").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(12f) }
+        ui.onNodeWithText("12 GB").assertExists()
+        ui.waitForIdle()
+        shot("settings")
+        assertEquals(12, Prefs.memory)
+        val all = Engine.allCores()
+        ui.onNodeWithText("All $all").assertExists()
+        val slider = ui.onNodeWithContentDescription("Processor cores for Linux")
+        slider.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(2f) }
+        ui.waitForIdle()
+        assertEquals(2, Prefs.cores)
+        slider.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(all.toFloat()) }
+        ui.waitForIdle()
+        assertEquals("all, also on another phone", 0, Prefs.cores)
+    }
+
     @Test fun settings() {
         var on = false
         ui.setContent { SaltioidTheme { SettingsScreen(false, { on = it }) {} } }
         ui.onNodeWithText("Tablet as the screen").performClick()
         assertTrue(on)
-        shot("settings")
     }
 
     private fun pair(a: String, b: String): Pair<SecureChannel, SecureChannel> {
@@ -229,5 +256,232 @@ class AppTest {
             val a = org.robolectric.Robolectric.buildActivity(MirrorActivity::class.java, i).setup().get()
             assertTrue(a.window.decorView.isAttachedToWindow)
         }
+    }
+
+    /** The phone's side of [channels] tries each key, as in MirrorHost. */
+    private fun meet(code: String, hostPairs: List<ByteArray>, key: ByteArray?): Pair<SecureChannel, SecureChannel> {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+        val c = java.net.Socket(server.inetAddress, server.localPort)
+        val h = server.accept()
+        var host: SecureChannel? = null
+        val t = thread { host = SecureChannel(h.getInputStream(), h.getOutputStream(), "ABCD-2345", true, hostPairs) }
+        val client = SecureChannel(c.getInputStream(), c.getOutputStream(), code, false, listOfNotNull(key))
+        t.join()
+        client.send(SecureChannel.HELLO, SecureChannel.ints(7))
+        return host!! to client
+    }
+
+    @Test fun pairing() {
+        val a = Pairs.newTablet()
+        val b = Pairs.newTablet()
+        assertArrayEquals("newest first", b, Pairs.tablets()[0])
+        for (key in listOf(a, b)) {
+            val (host, client) = meet("", Pairs.tablets(), key)
+            assertArrayEquals(intArrayOf(7), SecureChannel.ints(host.receive().second))
+            assertTrue(host.paired)
+            repeat(2) { host.send(SecureChannel.WELCOME, byteArrayOf(5)); assertEquals(5, client.receive().second[0].toInt()) }
+            repeat(2) { client.send(SecureChannel.KEY, byteArrayOf(6)); assertEquals(6, host.receive().second[0].toInt()) }
+        }
+        val (host, _) = meet("abcd2345", Pairs.tablets(), null)
+        assertEquals("the code still works", SecureChannel.HELLO, host.receive().first)
+        assertTrue(!host.paired)
+        Pairs.forgetTablets()
+        assertTrue("forgotten", runCatching { meet("", Pairs.tablets(), a).first.receive() }.isFailure)
+        repeat(12) { Pairs.newTablet() }
+        assertEquals(8, Pairs.tablets().size)
+        Pairs.setPhone("x", a)
+        assertArrayEquals(a, Pairs.phone("x"))
+        Pairs.setPhone("x", null)
+        assertEquals(null, Pairs.phone("x"))
+        assertEquals(Pairs.id, Pairs.id)
+        Pairs.forgetTablets()
+    }
+
+    private class Notes : InputSink {
+        val all = mutableListOf<String>()
+        override fun touch(slot: Int, x: Int, y: Int, action: Int) { all += "touch $slot $action" }
+        override fun key(code: Int, down: Boolean) { all += (if (down) "+" else "-") + code }
+        override fun pointer(x: Int, y: Int, buttons: Int) { all += "at $x $y $buttons" }
+        override fun scroll(dx: Int, dy: Int) { all += "scroll $dx $dy" }
+        fun take() = all.joinToString(", ").also { all.clear() }
+    }
+
+    private fun motion(action: Int, x: Float, y: Float, buttons: Int, source: Int, tool: Int, scroll: Float = 0f): android.view.MotionEvent {
+        val p = android.view.MotionEvent.PointerProperties().apply { id = 0; toolType = tool }
+        val c = android.view.MotionEvent.PointerCoords().apply { this.x = x; this.y = y; setAxisValue(android.view.MotionEvent.AXIS_VSCROLL, scroll) }
+        return android.view.MotionEvent.obtain(0, 0, action, 1, arrayOf(p), arrayOf(c), 0, buttons, 1f, 1f, 1, 0, source, 0)
+    }
+
+    @Test fun aMouseIsNotAFinger() {
+        val n = Notes()
+        val v = DisplayView(ui.activity, n).apply { layout(0, 0, 1001, 501) }
+        fun mouse(action: Int, x: Float, y: Float, buttons: Int, scroll: Float = 0f) =
+            v.dispatchGenericOrTouch(motion(action, x, y, buttons, android.view.InputDevice.SOURCE_MOUSE, android.view.MotionEvent.TOOL_TYPE_MOUSE, scroll))
+        val max = Native.TOUCH_MAX
+        mouse(android.view.MotionEvent.ACTION_HOVER_MOVE, 1001f, 501f, 0)
+        assertEquals("hovers", "at $max $max 0", n.take())
+        mouse(android.view.MotionEvent.ACTION_HOVER_EXIT, 1000f, 500f, 0)
+        mouse(android.view.MotionEvent.ACTION_DOWN, 0f, 0f, android.view.MotionEvent.BUTTON_SECONDARY)
+        mouse(android.view.MotionEvent.ACTION_UP, 0f, 0f, 0)
+        assertEquals("right click", "at 0 0 2, at 0 0 0", n.take())
+        mouse(android.view.MotionEvent.ACTION_SCROLL, 0f, 0f, 0, -1f)
+        assertEquals("wheel", "scroll 0 -120", n.take())
+        v.dispatchGenericOrTouch(motion(android.view.MotionEvent.ACTION_DOWN, 5f, 5f, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, android.view.MotionEvent.TOOL_TYPE_FINGER))
+        assertEquals("a finger still is one", "touch 0 ${Native.DOWN}", n.take())
+    }
+
+    private fun DisplayView.dispatchGenericOrTouch(e: android.view.MotionEvent) =
+        if (e.actionMasked in listOf(android.view.MotionEvent.ACTION_SCROLL, android.view.MotionEvent.ACTION_HOVER_MOVE, android.view.MotionEvent.ACTION_HOVER_EXIT)) onGenericMotionEvent(e) else onTouchEvent(e)
+
+    @Test fun typing() {
+        val n = Notes()
+        val t = Typist(n::key)
+        fun key(action: Int, code: Int, scan: Int, meta: Int = 0, source: Int = android.view.InputDevice.SOURCE_KEYBOARD, repeat: Int = 0) =
+            t.type(KeyEvent(0, 0, action, code, repeat, meta, 1, scan, 0, source))
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, 0, KeyEvent.META_SHIFT_ON)
+        key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_A, 0, KeyEvent.META_SHIFT_ON)
+        assertEquals("capital from an on-screen keyboard", "+42, +30, -42, -30", n.take())
+        assertTrue("right button's stand-in", key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0, source = android.view.InputDevice.SOURCE_MOUSE))
+        assertEquals("", n.take())
+        assertTrue(!key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP, 115))
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 1)
+        key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 1)
+        assertEquals("Esc", "+1, -1", n.take())
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ALT_LEFT, 56)
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 15)
+        key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 15, repeat = 1)
+        t.releaseAll()
+        assertEquals("nothing stays down", "+56, +15, -15, -56", n.take())
+    }
+
+    @Test fun aLostTabletHoldsNothing() {
+        val n = Notes()
+        val r = RemoteInput(n)
+        r.take(SecureChannel.KEY, intArrayOf(29, 1))
+        r.take(SecureChannel.TOUCH, intArrayOf(3, 1, 1, Native.DOWN))
+        r.take(SecureChannel.POINTER, intArrayOf(7, 8, 1))
+        n.take()
+        r.letGo()
+        assertEquals("-29, touch 3 ${Native.CANCEL}, at 7 8 0", n.take())
+        r.letGo()
+        assertEquals("", n.take())
+    }
+
+    @Test fun framesDoNotPileUp() {
+        var t = 1L
+        val holds = mutableListOf<Boolean>()
+        val rates = mutableListOf<Int>()
+        val p = Pace(20_000_000, { t }, { holds += it }, { rates += it })
+        fun ms(n: Int) { t += n * 1_000_000L }
+        repeat(3) { p.sending(1000) }
+        assertEquals(listOf(true), holds)
+        p.arrived()
+        assertEquals(listOf(true, false), holds)
+        p.arrived(); p.arrived(); p.arrived() // one too many does no harm
+        repeat(100) { p.sending(1000); ms(5); p.arrived(); ms(11) }
+        assertEquals("good Wi-Fi: as it was", emptyList<Int>(), rates)
+        repeat(60) { repeat(3) { p.sending(1000) }; ms(50); repeat(3) { p.arrived() } }
+        assertTrue("bad Wi-Fi: less, $rates", rates.isNotEmpty() && rates.last() < 14_000_000 && rates.last() >= 4_000_000)
+        val low = rates.last()
+        repeat(600) { p.sending(1000); ms(5); p.arrived(); ms(11) }
+        assertTrue("good again: more", rates.last() > low)
+        repeat(2000) { p.sending(1000); ms(5); p.arrived(); ms(11) }
+        assertTrue(p.report()!!.contains("frames/s"))
+        assertEquals(null, p.report())
+    }
+
+    @Test fun pointerPictures() {
+        val c = intArrayOf(2, 1, 1, 0, 0x80800000.toInt(), 0)
+        val (b, x, _) = pointerPicture(c, 1f)
+        assertEquals("not dark at the edges", 0x80ff0000.toInt(), b.getPixel(0, 0))
+        assertEquals(1f, x)
+        assertEquals(6, pointerPicture(c, 3f).first.width)
+    }
+
+    @Test fun connectsByItselfOnce() {
+        val a = Phone("a", java.net.InetAddress.getLoopbackAddress(), 1, "a")
+        val b = a.copy(name = "b", id = "b")
+        val x = AutoConnect()
+        assertEquals("a stranger", null, x.pick(listOf(b), setOf("a")))
+        assertEquals(a, x.pick(listOf(b, a), setOf("a")))
+        assertEquals("left it", null, x.pick(listOf(b, a), setOf("a")))
+        assertEquals("just met by code", null, x.pick(listOf(b, a), setOf("a", "b")))
+        assertEquals(null, x.pick(listOf(b), setOf("a")))
+        assertEquals("back again", a, x.pick(listOf(a, b), setOf("a")))
+    }
+
+    @Test fun mirrorScreen() {
+        ui.setContent { SaltioidTheme { MirrorScreen {} } }
+        ui.onNodeWithText("Always start as a screen").performClick()
+        ui.waitForIdle()
+        shot("mirror")
+        assertTrue(Prefs.mirrorFirst)
+    }
+
+    @Test fun filePaths() {
+        assertEquals("ab" to null, FilesProvider.split("ab"))
+        assertEquals("ab" to "~/a:b", FilesProvider.split("ab:~/a:b"))
+        assertEquals("ab:~", FilesProvider.parentOf("ab:~/x"))
+        assertEquals("ab:/", FilesProvider.parentOf("ab:/etc"))
+        assertTrue(FilesProvider.inside("ab:~/x", "ab:~/x/y"))
+        assertTrue(FilesProvider.inside("ab:/", "ab:/etc"))
+        assertTrue(FilesProvider.inside("ab", "ab:~"))
+        for ((p, c) in listOf("ab:~/x" to "ab:~/xy", "ab:~/x" to "ab:~/x/../y", "ab" to "cd:~", "ab:~" to "ab:/etc", "ab:~/x" to "ab:~"))
+            assertTrue("$c is not in $p", !FilesProvider.inside(p, c))
+        assertEquals(listOf("a.txt", "a (1).txt"), FilesProvider.names("a.txt", false).take(2).toList())
+        assertEquals(listOf("a.b", "a.b (1)"), FilesProvider.names("a.b", true).take(2).toList())
+        assertEquals(".x (1)", FilesProvider.names(".x", false).elementAt(1))
+    }
+
+    /** Against the guest's own code, built for this computer; skipped where there is no compiler. */
+    @Test fun guestFiles() {
+        val bin = System.getenv("FILES_TEST")
+        org.junit.Assume.assumeTrue(bin != null)
+        val dir = java.nio.file.Files.createTempDirectory("f").toFile()
+        val home = java.io.File(dir, "home/me").apply { mkdirs() }
+        java.io.File(dir, "etc").mkdirs()
+        java.io.File(dir, "etc/passwd").writeText("root:x:0:0::/root:/bin/sh\nme:x:1000:1000:Me:/home/me:/bin/sh\n")
+        Runtime.getRuntime().exec(arrayOf("chown", "-R", "1000:1000", home.path)).waitFor()
+        dir.setExecutable(true, false); dir.setReadable(true, false)
+        fun <T> talk(vararg f: String, user: String = "me", then: (GuestFiles) -> T): T {
+            val p = ProcessBuilder(bin, dir.path).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            try {
+                val g = GuestFiles(p.inputStream, p.outputStream)
+                g.ask(user, *f)
+                return then(g)
+            } finally { p.destroy() }
+        }
+        fun fails(vararg f: String, user: String = "me") = (runCatching { talk(*f, user = user) { } }.exceptionOrNull() as? android.system.ErrnoException)?.errno
+        val odd = "~/new\nline ä \t.txt"
+        talk("CREATE", odd) { }
+        assertEquals(17, fails("CREATE", odd))
+        val data = ByteArray(700_000) { (it * 31 + it / 256).toByte() }
+        talk("OPEN", odd, "w") { g ->
+            assertEquals(data.size.toLong(), g.file(1, 0, data.size, data))
+            assertEquals(data.size.toLong(), g.file(2, 0, 0, null))
+            val b = ByteArray(1000)
+            assertEquals(1000L, g.file(0, 600_000, 1000, b))
+            assertArrayEquals(data.copyOfRange(600_000, 601_000), b)
+            assertEquals("the end", 0L, g.file(0, 700_000, 1000, b))
+            g.file(4, 0, 0, null)
+        }
+        talk("OPEN", odd, "r") { g -> assertTrue(runCatching { g.file(1, 0, 1, byteArrayOf(1)) }.isFailure) }
+        talk("MKDIR", "~/d") { }
+        talk("CREATE", "~/d/x") { }
+        val l = talk("LIST", "~") { it.entries() }.sortedBy { it.name }
+        assertEquals(listOf("d", "new\nline ä \t.txt"), l.map { it.name })
+        assertEquals(listOf(true, false), l.map { it.folder })
+        assertEquals(700_000L, l[1].size)
+        assertEquals(17, fails("RENAME", "~/d", odd))
+        talk("RENAME", odd, "~/n") { }
+        java.nio.file.Files.createSymbolicLink(java.io.File(home, "d/out").toPath(), java.nio.file.Path.of("/home/me/n"))
+        talk("DELETE", "~/d") { }
+        assertEquals("a link's target stays", listOf("n"), talk("LIST", "~") { it.entries() }.map { it.name })
+        assertEquals("not root's", 13, fails("CREATE", "/etc/x"))
+        assertEquals(13, fails("LIST", "~", user = "root"))
+        assertEquals(13, fails("LIST", "~", user = "nobody-here"))
+        assertEquals(2, fails("OPEN", "~/none", "r"))
+        assertEquals("inside the system only", listOf("etc", "home"), talk("LIST", "/../..") { it.entries() }.map { it.name }.sorted())
+        dir.deleteRecursively()
     }
 }

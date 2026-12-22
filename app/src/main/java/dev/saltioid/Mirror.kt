@@ -3,10 +3,13 @@ package dev.saltioid
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.net.nsd.NsdManager
+import android.net.wifi.WifiManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.Bundle
 import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.DataInputStream
@@ -17,7 +20,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.security.SecureRandom
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
@@ -27,30 +32,61 @@ import kotlin.concurrent.thread
 private const val SERVICE = "_saltioid._tcp"
 
 /**
- * Both ends know the code shown on the phone; everything after the two salts is
- * encrypted with keys made from it, one for each direction, so nobody else on
- * the Wi-Fi can watch or type.
+ * Both ends know the code shown on the phone, or a long random key they agreed
+ * on when they first met with one ([pairs]: the tablet's for this phone, or all
+ * of the phone's). Everything after the two salts is encrypted with keys made
+ * from it, one for each direction, so nobody else on the Wi-Fi can watch or type.
  */
-class SecureChannel(input: InputStream, output: OutputStream, code: String, host: Boolean) {
+class SecureChannel(input: InputStream, output: OutputStream, private val code: String, private val host: Boolean, private val pairs: List<ByteArray> = emptyList()) {
     private val rx = DataInputStream(input.buffered(1 shl 16))
     private val tx = DataOutputStream(output.buffered(1 shl 16))
-    private val rxKey: SecretKeySpec
-    private val txKey: SecretKeySpec
+    private val salt: ByteArray
+    private var rxKey: SecretKeySpec? = null // the phone's come with the first record
+    private var txKey: SecretKeySpec? = null
     private var rxCount = 0L
     private var txCount = 0L
+
+    /** They have met before. */
+    var paired = false
+        private set
 
     init {
         val mine = ByteArray(16).also { SecureRandom().nextBytes(it) }
         tx.write(mine)
         tx.flush()
         val theirs = ByteArray(16).also { rx.readFully(it) }
-        val salt = if (host) mine + theirs else theirs + mine
+        salt = if (host) mine + theirs else theirs + mine
+        if (!host) {
+            paired = pairs.isNotEmpty()
+            use(if (paired) fromPair(pairs[0]) else fromCode())
+        }
+    }
+
+    private fun fromCode(): ByteArray {
         val spec = PBEKeySpec(code.uppercase().filter { it.isLetterOrDigit() }.toCharArray(), salt, 100_000, 512)
-        val k = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    }
+
+    private fun fromPair(key: ByteArray): ByteArray {
+        val m = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
+        return m.doFinal(salt + 1) + m.doFinal(salt + 2)
+    }
+
+    private fun use(k: ByteArray) {
         val toHost = SecretKeySpec(k, 0, 32, "AES")
         val toClient = SecretKeySpec(k, 32, 32, "AES")
         rxKey = if (host) toHost else toClient
         txKey = if (host) toClient else toHost
+    }
+
+    /** The first record says which key the tablet has. */
+    private fun open(first: ByteArray): ByteArray {
+        for (p in pairs) {
+            use(fromPair(p))
+            runCatching { cipher(Cipher.DECRYPT_MODE, rxKey!!, 0).doFinal(first) }.getOrNull()?.let { paired = true; return it }
+        }
+        use(fromCode())
+        return cipher(Cipher.DECRYPT_MODE, rxKey!!, 0).doFinal(first)
     }
 
     private fun cipher(mode: Int, key: SecretKeySpec, n: Long) = Cipher.getInstance("AES/GCM/NoPadding").apply {
@@ -59,7 +95,7 @@ class SecureChannel(input: InputStream, output: OutputStream, code: String, host
 
     @Synchronized
     fun send(type: Int, body: ByteArray) {
-        val c = cipher(Cipher.ENCRYPT_MODE, txKey, txCount++)
+        val c = cipher(Cipher.ENCRYPT_MODE, txKey!!, txCount++)
         c.update(byteArrayOf(type.toByte())).let { first ->
             val rest = c.doFinal(body)
             tx.writeInt((first?.size ?: 0) + rest.size)
@@ -74,20 +110,172 @@ class SecureChannel(input: InputStream, output: OutputStream, code: String, host
         val n = rx.readInt()
         require(n in 17..(16 shl 20)) { "bad record" }
         val b = ByteArray(n).also { rx.readFully(it) }
-        val plain = cipher(Cipher.DECRYPT_MODE, rxKey, rxCount++).doFinal(b)
+        val plain = if (rxKey == null) open(b) else cipher(Cipher.DECRYPT_MODE, rxKey!!, rxCount).doFinal(b)
+        rxCount++
         return plain[0].toInt() to plain.copyOfRange(1, plain.size)
     }
 
     companion object {
-        const val HELLO = 1 // w, h, mm w, mm h: the client's screen
+        const val HELLO = 1 // w, h, mm w, mm h: the client's screen; version and whether it has H.265, not sent before 1.1
         const val TOUCH = 2 // slot, x, y, action
         const val KEY = 3 // code, down
-        const val VIDEO = 4 // codec flags, then H.264
-        const val SIZE = 5 // w, h of the video that follows
+        const val VIDEO = 4 // codec flags, then H.264 or H.265
+        const val SIZE = 5 // w, h, 1 for H.265: the video that follows
+        const val ACK = 6 // one VIDEO has reached the decoder
+        const val POINTER = 7 // x, y, buttons
+        const val SCROLL = 8 // dx, dy
+        const val CURSOR = 9 // w, h, hot x, hot y, pixels; nothing: no pointer to draw
+        const val WELCOME = 10 // the tablet is let in; a key for next time, if it came with a code
+        const val VERSION = 2
 
         fun ints(vararg v: Int): ByteArray = ByteBuffer.allocate(v.size * 4).apply { v.forEach(::putInt) }.array()
         fun ints(b: ByteArray): IntArray = IntArray(b.size / 4).also { ByteBuffer.wrap(b).asIntBuffer().get(it) }
     }
+}
+
+/**
+ * Lets only a few frames travel at once. More would wait in the Wi-Fi's queues,
+ * and everything on the tablet would be that much older. While the tablet is
+ * behind, the encoder gets nothing; it then goes on with the newest frame.
+ */
+class Pace(private val most: Int, private val now: () -> Long = System::nanoTime, private val hold: (Boolean) -> Unit, private val rate: (Int) -> Unit) {
+    private val sent = ArrayDeque<Long>()
+    private var bits = most
+    private var held = 0L // since when, or 0
+    private var heldFor = 0L
+    private var second = now()
+    private var since = second
+    private var frames = 0
+    private var bytes = 0L
+    private var acks = 0
+    private var trip = 0L
+
+    @Synchronized
+    fun sending(size: Int) {
+        sent.addLast(now())
+        frames++
+        bytes += size
+        if (sent.size >= 3 && held == 0L) {
+            held = now()
+            hold(true)
+        }
+        adjust()
+    }
+
+    @Synchronized
+    fun arrived() {
+        trip += now() - (sent.removeFirstOrNull() ?: return)
+        acks++
+        if (sent.size < 3 && held != 0L) {
+            heldFor += now() - held
+            held = 0L
+            hold(false)
+        }
+    }
+
+    /** Fewer bits when the Wi-Fi cannot keep up, slowly more when it can. */
+    private fun adjust() {
+        val t = now()
+        if (t - second < 1_000_000_000) return
+        val waited = heldFor + if (held != 0L) t - held else 0
+        if (held != 0L) held = t
+        val want = if (waited > (t - second) / 5) bits * 7L / 10 else bits * 21L / 20
+        val b = want.coerceIn(minOf(4_000_000, most).toLong(), most.toLong()).toInt()
+        if (b != bits) rate(b)
+        bits = b
+        heldFor = 0
+        second = t
+    }
+
+    /** What to tell whoever wonders why it is slow; null: too soon. */
+    @Synchronized
+    fun report(): String? {
+        val t = now() - since
+        if (t < 30_000_000_000 || acks == 0) return null
+        val s = "%.0f frames/s, %.1f of %.1f Mbit/s, %.0f ms to the tablet and back".format(
+            java.util.Locale.ROOT, frames * 1e9 / t, bytes * 8e3 / t, bits / 1e6, trip / 1e6 / acks)
+        since = now()
+        frames = 0
+        bytes = 0
+        acks = 0
+        trip = 0
+        return s
+    }
+}
+
+/** The keys of devices that have met. */
+object Pairs {
+    private val p get() = Prefs.context().getSharedPreferences("pairs", Context.MODE_PRIVATE)
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    private fun bytes(s: String) = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    /** What tablets recognise this phone by, whatever its address. */
+    val id: String get() = p.getString("id", null) ?: hex(ByteArray(8).also { SecureRandom().nextBytes(it) }).also { p.edit().putString("id", it).apply() }
+
+    /** On the phone: the tablets, newest first. */
+    fun tablets(): List<ByteArray> = p.getString("tablets", "")!!.split(',').filter { it.isNotEmpty() }.map(::bytes)
+    fun newTablet(): ByteArray {
+        val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        p.edit().putString("tablets", (listOf(key) + tablets()).take(8).joinToString(",", transform = ::hex)).apply()
+        return key
+    }
+    fun forgetTablets() = p.edit().remove("tablets").apply()
+
+    /** On the tablet: the key for a phone. */
+    fun phone(id: String?): ByteArray? = id?.let { p.getString("phone-$it", null) }?.let(::bytes)
+    fun setPhone(id: String, key: ByteArray?) = p.edit().putString("phone-$id", key?.let(::hex)).apply()
+}
+
+/** What the tablet sends, and letting go of it all when the tablet is gone. */
+class RemoteInput(private val to: InputSink) {
+    private val keys = LinkedHashSet<Int>()
+    private val fingers = HashSet<Int>()
+    private var mouse: IntArray? = null
+
+    fun take(type: Int, v: IntArray) {
+        when (type) {
+            SecureChannel.TOUCH -> {
+                if (v[3] == Native.DOWN) fingers += v[0] else if (v[3] != Native.MOVE) fingers -= v[0]
+                to.touch(v[0], v[1], v[2], v[3])
+            }
+            SecureChannel.KEY -> {
+                if (v[1] != 0) keys += v[0] else keys -= v[0]
+                to.key(v[0], v[1] != 0)
+            }
+            SecureChannel.POINTER -> {
+                mouse = v
+                to.pointer(v[0], v[1], v[2])
+            }
+            SecureChannel.SCROLL -> to.scroll(v[0], v[1])
+        }
+    }
+
+    fun letGo() {
+        keys.reversed().forEach { to.key(it, false) }
+        fingers.forEach { to.touch(it, 0, 0, Native.CANCEL) }
+        mouse?.let { if (it[2] != 0) to.pointer(it[0], it[1], 0) }
+        keys.clear()
+        fingers.clear()
+        mouse = null
+    }
+}
+
+private fun videoType(h265: Boolean) = if (h265) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+
+/** Without the chip for it, a codec is far too slow. */
+private fun hasHardware(type: String, encoder: Boolean) = runCatching {
+    MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isEncoder == encoder && it.isHardwareAccelerated && type in it.supportedTypes }
+}.getOrDefault(false)
+
+/** Android's Wi-Fi naps between packets to save power; not while this is held. */
+class QuickWifi(c: Context) {
+    @Suppress("DEPRECATION") // the newer one only counts while the app is on the screen
+    private val locks = c.applicationContext.getSystemService(WifiManager::class.java).let { w ->
+        listOf(WifiManager.WIFI_MODE_FULL_HIGH_PERF, WifiManager.WIFI_MODE_FULL_LOW_LATENCY).map { w.createWifiLock(it, "saltioid:mirror") }
+    }
+
+    init { locks.forEach { l -> runCatching { l.setReferenceCounted(false); l.acquire() } } }
+    fun release() = locks.forEach { l -> runCatching { l.release() } }
 }
 
 /** On the phone: lends the guest's display to one tablet, which becomes the screen. */
@@ -116,15 +304,16 @@ object MirrorHost {
         }
         val m = c.getSystemService(NsdManager::class.java)
         m.registerService(
-            NsdServiceInfo().apply { serviceName = "Saltioid on ${Build.MODEL}"; serviceType = SERVICE; port = s.localPort },
+            NsdServiceInfo().apply { serviceName = "Saltioid on ${Build.MODEL}"; serviceType = SERVICE; port = s.localPort; setAttribute("id", Pairs.id) },
             NsdManager.PROTOCOL_DNS_SD, listener,
         )
         nsd = m to listener
         thread(name = "mirror") {
+            val app = c.applicationContext
             var wrong = 0
             while (!s.isClosed) {
                 val sock = runCatching { s.accept() }.getOrNull() ?: break
-                val known = runCatching { sock.use { serve(it, code.value ?: return@use false) } }
+                val known = runCatching { sock.use { serve(app, it, code.value ?: return@use false) } }
                     .getOrElse { Engine.log("mirror: $it"); true }
                 client.value = null
                 Native.setSurface(Native.ENCODER, null)
@@ -151,27 +340,35 @@ object MirrorHost {
     @Volatile private var live: Socket? = null
 
     /** false: the client did not know the code. */
-    private fun serve(sock: Socket, code: String): Boolean {
+    private fun serve(app: Context, sock: Socket, code: String): Boolean {
         sock.tcpNoDelay = true
         sock.soTimeout = 10_000
-        val ch = SecureChannel(sock.getInputStream(), sock.getOutputStream(), code, true)
+        val ch = SecureChannel(sock.getInputStream(), sock.getOutputStream(), code, true, Pairs.tablets())
         val (type, body) = runCatching { ch.receive() }.getOrElse { return false }
         if (type != SecureChannel.HELLO) return false
         sock.soTimeout = 0
         live = sock
-        val (w0, h0, mmw, mmh) = SecureChannel.ints(body)
-        // Few encoders go beyond the first, and some not that far
-        for (most in listOf(2560, 1920, 1280)) {
-            val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val hello = SecureChannel.ints(body)
+        val (w0, h0, mmw, mmh) = hello
+        val new = hello.size > 4 // it says when frames arrive
+        if (new) ch.send(SecureChannel.WELCOME, if (ch.paired) ByteArray(0) else Pairs.newTablet())
+        // Every pixel of the tablet if the encoder can, and H.265, which needs about half the bits
+        val kinds = if (hello.size > 5 && hello[5] == 1) listOf(true, false) else listOf(false)
+        val tries = listOf(4096, 2560, 1920, 1280).flatMap { m -> kinds.flatMap { k -> listOf(Triple(m, k, true), Triple(m, k, false)) } }
+        for ((most, h265, quick) in tries) {
+            if (h265 && !hasHardware(MediaFormat.MIMETYPE_VIDEO_HEVC, true)) continue
+            val enc = MediaCodec.createEncoderByType(videoType(h265))
             val scale = minOf(1f, most.toFloat() / maxOf(w0, h0))
-            val size = runCatching { configure(enc, w0, h0, scale) }.getOrElse {
+            val size = runCatching { configure(enc, w0, h0, scale, h265, quick) }.getOrElse {
                 enc.release()
-                Engine.log("mirror: no video of $most ($it)")
+                Engine.log("mirror: no ${if (quick) "quick " else ""}${videoType(h265)} of $most ($it)")
                 null
             } ?: continue
+            val wifi = QuickWifi(app)
             try {
-                show(sock, ch, enc, size.first, size.second, mmw, mmh)
+                show(sock, ch, enc, size.first, size.second, mmw, mmh, new, h265)
             } finally {
+                wifi.release()
                 live = null
                 runCatching { enc.stop() }
                 enc.release()
@@ -181,30 +378,55 @@ object MirrorHost {
         return true
     }
 
-    private fun configure(enc: MediaCodec, w0: Int, h0: Int, scale: Float): Pair<Int, Int> {
+    private fun configure(enc: MediaCodec, w0: Int, h0: Int, scale: Float, h265: Boolean, quick: Boolean): Pair<Int, Int> {
         // Encoders want even sizes
         val w = (w0 * scale).toInt().coerceAtLeast(64) and 1.inv()
         val h = (h0 * scale).toInt().coerceAtLeast(64) and 1.inv()
-        val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+        val f = MediaFormat.createVideoFormat(videoType(h265), w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, (w * h * 5).coerceIn(6_000_000, 30_000_000))
+            setInteger(MediaFormat.KEY_BIT_RATE, bitRate(w, h, h265))
             setInteger(MediaFormat.KEY_FRAME_RATE, 60)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 5)
+            // Whole pictures are many times larger, and each would be a hiccup. Nothing gets lost
+            // on the way, so the first is enough
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, -1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_LATENCY, 1)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
+            if (quick) {
+                setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0) // those wait for the frame after them
+                setInteger(MediaFormat.KEY_OPERATING_RATE, 120) // done in half a frame's time
+                setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            }
         }
         enc.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         return w to h
     }
 
-    private fun show(sock: Socket, ch: SecureChannel, enc: MediaCodec, w: Int, h: Int, mmw: Int, mmh: Int) {
+    private fun bitRate(w: Int, h: Int, h265: Boolean) = (w * h * if (h265) 4 else 6).coerceIn(6_000_000, 40_000_000)
+
+    /** Sends the pointer's picture; not on the caller's thread, which draws Linux. */
+    @Volatile private var sendCursor: (() -> Unit)? = null
+    fun cursorChanged() { sendCursor?.invoke() }
+
+    private fun show(sock: Socket, ch: SecureChannel, enc: MediaCodec, w: Int, h: Int, mmw: Int, mmh: Int, new: Boolean, h265: Boolean) {
+        val pace = if (!new) null else Pace(bitRate(w, h, h265), hold = Native::hold) { b ->
+            runCatching { enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, b) }) }
+        }
+        val cursors = Executors.newSingleThreadExecutor()
+        val input = RemoteInput(GuestInput)
         val surface = enc.createInputSurface()
         enc.start()
-        ch.send(SecureChannel.SIZE, SecureChannel.ints(w, h))
+        ch.send(SecureChannel.SIZE, SecureChannel.ints(w, h, if (h265) 1 else 0))
         Native.setSize(w, h, mmw, mmh)
         Native.setSurface(Native.ENCODER, surface)
         client.value = Mode(w, h, mmw, mmh)
+        Engine.log("mirror: ${w}x$h with ${enc.name}")
+        if (new) {
+            sendCursor = {
+                runCatching { cursors.execute { runCatching { ch.send(SecureChannel.CURSOR, Native.cursor()?.let { SecureChannel.ints(*it) } ?: ByteArray(0)) } } }
+            }
+            cursorChanged()
+        }
         thread(name = "mirror-video") {
             runCatching {
                 val info = MediaCodec.BufferInfo()
@@ -215,7 +437,9 @@ object MirrorHost {
                     ByteBuffer.wrap(out).putInt(info.flags)
                     enc.getOutputBuffer(i)!!.apply { position(info.offset) }.get(out, 4, info.size)
                     enc.releaseOutputBuffer(i, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) pace?.sending(info.size)
                     ch.send(SecureChannel.VIDEO, out)
+                    pace?.report()?.let { Engine.log("mirror: $it") }
                 }
             }
             runCatching { sock.close() }
@@ -224,15 +448,22 @@ object MirrorHost {
                 while (true) {
                     val (t, b) = ch.receive()
                     val v = SecureChannel.ints(b)
-                    when (t) {
-                        SecureChannel.TOUCH -> Native.touch(v[0], v[1], v[2], v[3])
-                        SecureChannel.KEY -> Native.key(v[0], v[1] != 0)
+                    if (t == SecureChannel.ACK) {
+                        pace?.arrived()
+                    } else {
+                        if (t == SecureChannel.POINTER) Native.bare(true) // the tablet draws it, without the video's delay
+                        input.take(t, v)
                     }
                 }
             }
             sock.close()
             video.join()
         }
+        sendCursor = null
+        cursors.shutdownNow()
+        input.letGo()
+        Native.bare(false)
+        Native.hold(false)
         Native.setSurface(Native.ENCODER, null)
         surface.release()
     }
@@ -243,63 +474,112 @@ class MirrorClient(
     private val address: java.net.InetAddress,
     private val port: Int,
     private val code: String,
+    private val phone: String?,
     private val mode: Mode,
     private val surface: Surface,
+    private val onCursor: (IntArray?) -> Unit = {},
     private val onEnd: (String?) -> Unit,
 ) : InputSink {
     @Volatile private var ch: SecureChannel? = null
     private val sock = Socket()
-    private val sender = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val sender = Executors.newSingleThreadExecutor()
 
     fun start() = thread(name = "mirror") {
         var shown = false
+        var met = false // it answered
+        var welcome = false
+        val key = Pairs.phone(phone)
         var dec: MediaCodec? = null
+        var show: Thread? = null
         val r = runCatching {
             sock.tcpNoDelay = true
             sock.connect(java.net.InetSocketAddress(address, port), 8000)
-            val c = SecureChannel(sock.getInputStream(), sock.getOutputStream(), code, false)
-            c.send(SecureChannel.HELLO, SecureChannel.ints(mode.w, mode.h, mode.mmW, mode.mmH))
-            val info = MediaCodec.BufferInfo()
+            val c = SecureChannel(sock.getInputStream(), sock.getOutputStream(), code, false, listOfNotNull(key))
+            met = true
+            c.send(SecureChannel.HELLO, SecureChannel.ints(mode.w, mode.h, mode.mmW, mode.mmH, SecureChannel.VERSION,
+                if (hasHardware(MediaFormat.MIMETYPE_VIDEO_HEVC, false)) 1 else 0))
             while (true) {
                 val (t, b) = c.receive()
-                if (t == SecureChannel.SIZE) {
-                    val (w, h) = SecureChannel.ints(b)
-                    val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
-                    if (Build.VERSION.SDK_INT >= 30) f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                    dec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                        configure(f, surface, null, 0)
-                        start()
-                    }
+                welcome = true
+                if (t == SecureChannel.WELCOME) {
+                    if (b.size == 32 && phone != null) Pairs.setPhone(phone, b)
+                } else if (t == SecureChannel.SIZE) {
+                    val v = SecureChannel.ints(b)
+                    val (w, h) = v
+                    val type = videoType(v.size > 2 && v[2] == 1)
+                    val d = decoder(type, w, h, true) ?: decoder(type, w, h, false) ?: error("no decoder for ${w}x$h")
+                    dec = d
+                    scale = mode.w.toFloat() / w
+                    show = thread(name = "mirror-show") { show(d) }
                     ch = c
                     shown = true
                 } else if (t == SecureChannel.VIDEO) {
                     val d = dec ?: continue
-                    var i = d.dequeueInputBuffer(0)
-                    while (i < 0) {
-                        drain(d, info)
-                        i = d.dequeueInputBuffer(5_000)
-                    }
+                    var i = d.dequeueInputBuffer(100_000)
+                    while (i < 0) i = d.dequeueInputBuffer(100_000)
                     d.getInputBuffer(i)!!.apply { clear(); put(b, 4, b.size - 4) }
                     val config = ByteBuffer.wrap(b).int and MediaCodec.BUFFER_FLAG_CODEC_CONFIG
                     d.queueInputBuffer(i, 0, b.size - 4, System.nanoTime() / 1000, config)
-                    drain(d, info)
+                    if (config == 0) post(SecureChannel.ACK)
+                } else if (t == SecureChannel.CURSOR) {
+                    onCursor(if (b.isEmpty()) null else SecureChannel.ints(b))
                 }
             }
         }
         ch = null
+        done = true
+        show?.join()
         runCatching { dec?.stop() }
         dec?.release()
         runCatching { sock.close() }
         sender.shutdownNow()
         Engine.log("mirror: ${r.exceptionOrNull()}")
+        if (key != null && met && !welcome) {
+            Pairs.setPhone(phone!!, null)
+            return@thread onEnd("The phone does not know this tablet any more. Enter its code once")
+        }
         onEnd(if (shown) null else "Could not connect. Check the code and that both devices are on the same Wi-Fi.")
     }
 
-    private fun drain(d: MediaCodec, info: MediaCodec.BufferInfo) {
-        while (true) {
-            val o = d.dequeueOutputBuffer(info, 0)
-            if (o >= 0) d.releaseOutputBuffer(o, true) else if (o != MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) return
+    @Volatile private var done = false
+
+    /** How much larger this screen is than the video. */
+    @Volatile var scale = 1f
+        private set
+
+    private fun decoder(type: String, w: Int, h: Int, quick: Boolean): MediaCodec? {
+        val f = MediaFormat.createVideoFormat(type, w, h)
+        if (quick) {
+            f.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            f.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            f.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+            // What chip makers called it before Android had a name for it; the others ignore it
+            f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+            f.setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
+            f.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
+            f.setInteger("vdec-lowlatency", 1)
         }
+        val d = MediaCodec.createDecoderByType(type)
+        return runCatching { d.apply { configure(f, surface, null, 0); start() } }.getOrElse { d.release(); null }
+    }
+
+    /** Each frame the moment it is ready; of several, only the newest. */
+    private fun show(d: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
+        runCatching {
+            while (!done) {
+                var o = d.dequeueOutputBuffer(info, 50_000)
+                if (o < 0) continue
+                while (true) {
+                    val next = d.dequeueOutputBuffer(info, 0)
+                    if (next >= 0) {
+                        d.releaseOutputBuffer(o, false)
+                        o = next
+                    } else if (next != MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) break
+                }
+                d.releaseOutputBuffer(o, true)
+            }
+        }.onFailure { runCatching { sock.close() } }
     }
 
     private fun post(type: Int, vararg v: Int) {
@@ -309,10 +589,12 @@ class MirrorClient(
 
     override fun touch(slot: Int, x: Int, y: Int, action: Int) = post(SecureChannel.TOUCH, slot, x, y, action)
     override fun key(code: Int, down: Boolean) = post(SecureChannel.KEY, code, if (down) 1 else 0)
+    override fun pointer(x: Int, y: Int, buttons: Int) = post(SecureChannel.POINTER, x, y, buttons)
+    override fun scroll(dx: Int, dy: Int) = post(SecureChannel.SCROLL, dx, dy)
     fun stop() { runCatching { sock.close() } }
 }
 
-data class Phone(val name: String, val address: java.net.InetAddress, val port: Int)
+data class Phone(val name: String, val address: java.net.InetAddress, val port: Int, val id: String? = null)
 
 /** Phones on this network that offer their Linux. */
 class PhoneFinder(context: Context) : NsdManager.DiscoveryListener {
@@ -328,7 +610,7 @@ class PhoneFinder(context: Context) : NsdManager.DiscoveryListener {
         override fun onServiceResolved(i: NsdServiceInfo) {
             val all = if (Build.VERSION.SDK_INT >= 34) i.hostAddresses else listOfNotNull(i.host)
             val address = all.firstOrNull { it is java.net.Inet4Address } ?: all.firstOrNull() ?: return
-            phones.value = phones.value.filter { it.name != i.serviceName } + Phone(i.serviceName, address, i.port)
+            phones.value = phones.value.filter { it.name != i.serviceName } + Phone(i.serviceName, address, i.port, i.attributes["id"]?.decodeToString())
         }
     })
 
