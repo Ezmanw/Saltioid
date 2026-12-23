@@ -748,6 +748,7 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
             }
         }
         Section("Help", 3) {
+            Line("Keyboard", "Tap the desktop with four fingers at once to type, here or on a tablet", Icons.Default.Edit)
             Action("Developer options", "\"Disable child process restrictions\" keeps Android from closing Linux", Icons.Default.Build) {
                 runCatching { c.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
             }

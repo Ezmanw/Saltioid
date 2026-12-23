@@ -337,6 +337,29 @@ class AppTest {
         return android.view.MotionEvent.obtain(0, 0, action, 1, arrayOf(p), arrayOf(c), 0, buttons, 1f, 1f, 1, 0, source, 0)
     }
 
+    @Test fun fourFingersOpenTheKeyboard() {
+        val n = Notes()
+        var opened = 0
+        val v = DisplayView(ui.activity, n).apply { layout(0, 0, 1001, 501); onKeyboard = { opened++ } }
+        fun fingers(count: Int, action: Int, index: Int, time: Long) {
+            val p = Array(count) { android.view.MotionEvent.PointerProperties().apply { id = it; toolType = android.view.MotionEvent.TOOL_TYPE_FINGER } }
+            val c = Array(count) { android.view.MotionEvent.PointerCoords().apply { x = 100f * it; y = 50f } }
+            v.dispatchTouchEvent(android.view.MotionEvent.obtain(1000, 1000 + time, action or (index shl 8), count, p, c, 0, 0, 1f, 1f, 1, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0))
+        }
+        fun tap(most: Int, step: Long) {
+            for (i in 1..most) fingers(i, if (i == 1) 0 else 5, i - 1, (i - 1) * step)
+            for (i in most downTo 1) fingers(i, if (i == 1) 1 else 6, i - 1, most * step + 50)
+        }
+        tap(4, 20)
+        assertEquals(1, opened)
+        assertEquals("touch 0 1, touch 1 1, touch 2 1, touch 0 3, touch 1 3, touch 2 3", n.take())
+        tap(3, 20)
+        assertEquals("touch 0 1, touch 1 1, touch 2 1, touch 2 2, touch 1 2, touch 0 2", n.take())
+        tap(4, 200) // slowly: they are Linux'
+        assertEquals(1, opened)
+        assertEquals(8, n.take().split(", ").size)
+    }
+
     @Test fun aMouseIsNotAFinger() {
         val n = Notes()
         val v = DisplayView(ui.activity, n).apply { layout(0, 0, 1001, 501) }

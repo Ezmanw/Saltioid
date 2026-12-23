@@ -170,8 +170,28 @@ class DisplayView(context: Context, private val sink: InputSink, private val pic
         sink.touch(e.getPointerId(i), x, y, action)
     }
 
+    private var four = false
+
+    /** Four fingers put down at once are for this device: they open its keyboard. Linux is told that they were none. */
+    private fun keyboardTap(e: MotionEvent): Boolean {
+        if (four) {
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                four = false
+                if (e.actionMasked == MotionEvent.ACTION_UP && e.eventTime - e.downTime < 600) onKeyboard(this)
+            }
+            return true
+        }
+        if (e.actionMasked != MotionEvent.ACTION_POINTER_DOWN || e.pointerCount != 4 || e.eventTime - e.downTime > 250) return false
+        four = true
+        for (i in 0 until e.pointerCount) if (i != e.actionIndex) send(e, i, Native.CANCEL)
+        return true
+    }
+
+    var onKeyboard: (View) -> Unit = { it.showKeyboard() }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (isMouse(e)) return mouse(e)
+        if (keyboardTap(e)) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> send(e, e.actionIndex, Native.DOWN)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> send(e, e.actionIndex, Native.UP)
