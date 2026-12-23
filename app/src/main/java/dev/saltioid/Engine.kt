@@ -139,7 +139,7 @@ object Engine {
         val run = runDir(c)
         // The display and the GPU's translator need a core or two for themselves
         val cpus = Prefs.cores.let { if (it == 0) (allCores() - 2).coerceAtLeast(1) else minOf(it, allCores()) }
-        val args = mutableListOf("$lib/libandroidlinux.so") + AndroidImage(c).args(App.systems.disk(s.id), s.root) + listOfNotNull(
+        val args = mutableListOf("$lib/libandroidlinux.so") + AndroidImage(c).args(App.systems.disk(s.id), s.root) + AndroidImage.ownArgs(s.id, cpus) + listOfNotNull(
             "mem=${androidMemory(Prefs.memory, totalMemory(c))}M", "ncpus=$cpus", "seccomp=on", "stub_exe=$lib/libandroidstub.so", "uml_dir=$run", "con0=fd:0,fd:1",
             "androidboot.lcd_density=${c.androidDensity(m)}",
             edges?.takeIf { m.w == c.androidMode().w && MirrorHost.client.value == null }?.let { "androidboot.kernarium.edges=1/${m.w}x${m.h}/${it[0]}/-/${it[1]}/${it[2]}/${it[3]}" },

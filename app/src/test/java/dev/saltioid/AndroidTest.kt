@@ -99,6 +99,12 @@ class AndroidTest {
             AndroidImage.bootArgs(" console=hvc0 root=/dev/ram0 androidboot.console=hvc0  panic=-1 8250.nr_uarts=0\nandroidboot.hardware=andarium virtio_snd.pcm_buffer_ms=320\n"))
     }
 
+    @Test fun whatItsLauncherAdds() {
+        assertEquals(listOf("quiet"), AndroidImage.bootArgs("androidboot.serialno=umlandroid17 quiet androidboot.hw_timeout_multiplier=5"))
+        assertEquals(listOf("androidboot.serialno=SALTAB12CD34", "androidboot.hw_timeout_multiplier=3"), AndroidImage.ownArgs("ab12cd34", 6))
+        assertEquals("androidboot.hw_timeout_multiplier=5", AndroidImage.ownArgs("a", 5)[1])
+    }
+
     @Test fun archive() {
         val base = "Payload/Andarium.app/"
         assertEquals("guest/system.img", AndroidImage.wanted("${base}guest/system.img", base))

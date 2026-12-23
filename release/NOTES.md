@@ -1,6 +1,6 @@
 Desktop Linux as an ordinary Android app, without root. And now a second Android too.
 
-**New in 2.0.2**
+**New in 2.0.3**
 
 - Fixed: **Android 17 could not be installed** in 2.0. If you tried, add it again; there is nothing to download twice
 - Fixed: an installation that failed went away without saying why

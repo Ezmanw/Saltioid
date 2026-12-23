@@ -206,9 +206,18 @@ class AndroidImage(private val c: Context, private val asset: (String) -> InputS
             return n.takeIf { it.startsWith("guest/") || it.startsWith("boot/") || it.startsWith("root/") }
         }
 
-        /** Without what is only right for the machine it was made for. */
+        /**
+         * What Kernarium's own launcher adds for each: a serial number of its own, and more
+         * patience. Without that Android takes a slow first start for one that hangs, and starts over.
+         */
+        fun ownArgs(id: String, cpus: Int) = listOf(
+            "androidboot.serialno=SALT" + id.filter(Char::isLetterOrDigit).uppercase().padEnd(8, '0').take(12),
+            "androidboot.hw_timeout_multiplier=${if (cpus >= 6) 3 else 5}",
+        )
+
+        /** Without what is only right for the machine it was made for, and what is said here: Android takes the first. */
         fun bootArgs(line: String) = line.trim().split(Regex("\\s+")).filterNot { a ->
-            a.isEmpty() || listOf("console=", "androidboot.console=", "panic=", "8250.").any(a::startsWith)
+            a.isEmpty() || listOf("console=", "androidboot.console=", "panic=", "8250.", "androidboot.serialno=", "androidboot.hw_timeout_multiplier=", "androidboot.lcd_density=").any(a::startsWith)
         }
 
         private fun find(o: JSONObject, key: String): JSONObject? =
