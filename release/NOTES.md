@@ -9,6 +9,7 @@ Desktop Linux as an ordinary Android app, without root. And now a second Android
 - **Android 17 in the app** (LineageOS 24, experimental): Sodioid is now part of Saltioid. Own apps and accounts, optional root, installs APKs and F-Droid, 660 MB to download
 - **Faster on the phone**: frames stay on the GPU, up to 120 Hz
 - **Clipboard and battery** are shared with Linux
+- **KDE starts light**: its blur is off at first, which should help with large windows (KDE settings, Desktop Effects, turns it on)
 - Tap the desktop with **four fingers** to open the keyboard
 
 **A tablet as the screen**

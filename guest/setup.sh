@@ -8,6 +8,8 @@ if [ -e "$r/usr/lib/systemd/systemd" ] || [ -e "$r/lib/systemd/systemd" ]; then
 	install -m 644 /saltioid/saltioid.pam "$r/etc/pam.d/saltioid"
 	install -m 644 /saltioid/saltioid-agent.service "$r/etc/systemd/system/"
 	ln -sf ../saltioid-agent.service "$r/etc/systemd/system/multi-user.target.wants/"
+	# openEuler's old network script waits for minutes to set up what is there already
+	[ ! -e "$r/etc/rc.d/init.d/network" ] || ln -sf /dev/null "$r/etc/systemd/system/network.service"
 	cat > "$r/etc/systemd/network/10-saltioid.network" <<N
 [Match]
 Name=eth0
