@@ -543,7 +543,7 @@ object MirrorHost {
         val hello = SecureChannel.ints(body)
         val (w0, h0, mmw, mmh) = hello
         val new = hello.size > 4 // it says when frames arrive
-        hz = hello.getOrElse(6) { 60 }.coerceIn(60, if (Prefs.smooth) 120 else 60)
+        hz = hello.getOrElse(6) { 60 }.let { atMost(it, Prefs.fps) }
         if (new) ch.send(SecureChannel.WELCOME, if (ch.paired) ByteArray(0) else Pairs.newTablet())
         // Every pixel of the tablet if the encoder can, and H.265, which needs about half the bits
         val kinds = if (hello.size > 5 && hello[5] == 1) listOf(true, false) else listOf(false)

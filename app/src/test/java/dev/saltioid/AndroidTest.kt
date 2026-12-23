@@ -202,7 +202,45 @@ class AndroidTest {
         val main = java.io.File("src/main")
         java.io.File(main, "assets").walk().filter { it.isFile }.forEach { assertFalse(it.name, it.name.endsWith(".gz")) }
         java.io.File(main, "java").walk().filter { it.extension == "kt" }.forEach { f ->
-            Regex("""assets\.open\("([^"$]+)"\)""").findAll(f.readText()).forEach { assertTrue(it.value, java.io.File(main, "assets/${it.groupValues[1]}").exists()) }
+            Regex("""asset(?:s\.open)?\("([^"$]+)"\)""").findAll(f.readText()).forEach { assertTrue(it.value, java.io.File(main, "assets/${it.groupValues[1]}").exists()) }
         }
+    }
+
+    /** All of an installation but the download, with the layout that comes with the image and the app's own file. */
+    @Test fun installsWhatIsThere() {
+        val c = object : android.content.ContextWrapper(org.robolectric.RuntimeEnvironment.getApplication()) {
+            override fun getAssets() = throw AssertionError()
+        }
+        val image = AndroidImage(c) { java.io.File("src/main/assets/$it").inputStream() }
+        java.io.File(image.dir, "guest").mkdirs()
+        java.io.File(image.dir, "guest/system.img").writeText("x")
+        java.io.File(image.dir, "guest/partition-layout.json").writeText("""{"data_disk":{"layout_version":1,"alignment_bytes":1048576,"partition_entry_count":128,"disk_guid":"6917c8fc-d2af-5438-8fec-68f845a8d595","trailing_free_bytes":1048576,"capacity_gib":{"minimum":4,"default":8,"maximum":128},"partitions":[{"name":"misc","start_bytes":1048576,"size_bytes":1048576,"type_guid":"0fc63daf-8483-4772-8e79-3d69d8477de4","unique_guid":"0c75e9c7-83e5-5561-b210-8392111fdb97"},{"name":"metadata","start_bytes":2097152,"size_bytes":16777216,"type_guid":"0fc63daf-8483-4772-8e79-3d69d8477de4","unique_guid":"936c6b70-34c2-5de7-94cf-ea7180856311"},{"name":"userdata","start_bytes":67108864,"size_bytes":null,"type_guid":"0fc63daf-8483-4772-8e79-3d69d8477de4","unique_guid":"523abb36-1f98-5d08-92d0-31c3c8a47304"}]}}""")
+        java.io.File(image.dir, ".complete").createNewFile()
+        val f = File.createTempFile("data", ".img")
+        try {
+            val said = ArrayList<String>()
+            image.install(f, 32, false) { _, t -> said += t }
+            assertEquals(listOf("Making its disk"), said)
+            assertEquals(32L shl 30, f.length())
+            assertEquals(67108864L, AndroidImage.partition(f, "userdata"))
+            java.io.RandomAccessFile(f, "r").use { it.seek(2097152 + 1024 + 56); assertEquals(0x53, it.read()); assertEquals(0xEF, it.read()) } // ext4
+        } finally { f.delete(); image.delete() }
+    }
+
+    @Test fun framesPerSecond() {
+        assertEquals(165, atMost(165, 0))
+        assertEquals(60, atMost(60, 0)) // a tablet's own
+        assertEquals(60, atMost(60, 120))
+        assertEquals(90, atMost(165, 90))
+        assertEquals(165, atMost(240, 0))
+        assertEquals(listOf(0, 30, 45, 60, 75, 90, 120, 144, 165), frameRates(165))
+        assertEquals(listOf(0, 30, 45, 60), frameRates(60))
+        val moto = listOf(60f, 90f, 120f, 165f)
+        assertEquals(165f, screenRate(moto, 0))
+        assertEquals(60f, screenRate(moto, 60))
+        assertEquals(90f, screenRate(moto, 45))
+        assertEquals(165f, screenRate(moto, 144))
+        assertEquals(59.94f, screenRate(listOf(59.94f), 60))
+        assertEquals(0f, screenRate(emptyList(), 0))
     }
 }

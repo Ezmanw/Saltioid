@@ -73,18 +73,27 @@ fun Context.screenMode(): Mode {
 
 /** How many pictures a second the screen Linux is on can show, as far as it is worth the power. */
 fun Context.linuxHz(): Int {
-    if (!Prefs.smooth) return 60
-    MirrorHost.client.value?.let { return MirrorHost.hz }
+    MirrorHost.client.value?.let { return atMost(MirrorHost.hz, Prefs.fps) }
     return ownHz()
 }
 
 /** The same without a tablet. */
 fun Context.ownHz(): Int {
-    if (!Prefs.smooth) return 60
     val d = Outside.find(this)?.takeIf { Outside.wanted.value ?: Outside.isMonitor(it) }
         ?: getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY) ?: return 60
-    return d.supportedModes.maxOf { it.refreshRate }.roundToInt().coerceIn(60, 120)
+    val hz = atMost(d.supportedModes.maxOf { it.refreshRate }.roundToInt(), Prefs.fps)
+    return if (Engine.android) minOf(hz, 120) else hz // that image knows no more
 }
+
+/** What a screen can do, and what the user wants at most (0: all of it). */
+fun atMost(screen: Int, wanted: Int) = screen.coerceIn(30, if (wanted == 0) 165 else wanted.coerceIn(30, 165))
+
+/** The slider's places: 0 is what the screen says. */
+fun frameRates(screen: Int) = listOf(0) + (listOf(30, 45, 60, 75, 90, 120, 144, 165).filter { it < screen } + screen.coerceIn(30, 165)).distinct()
+
+/** For the screen itself: the slowest of its rates in which each picture lasts equally long, or else the fastest. */
+fun screenRate(rates: List<Float>, wanted: Int): Float =
+    rates.takeIf { wanted > 0 }?.filter { r -> (r / wanted).let { it > 0.97f && kotlin.math.abs(it - Math.round(it)) < 0.03f * it } }?.minOrNull() ?: rates.maxOrNull() ?: 0f
 
 /** The size of whatever Linux is on, now: a tablet, a monitor or this screen. */
 fun Context.linuxMode(): Mode = MirrorHost.client.value
@@ -187,8 +196,8 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         root = FrameLayout(this)
         setContentView(root)
         goFullscreen()
-        if (Prefs.smooth) window.attributes = window.attributes.apply {
-            preferredRefreshRate = runCatching { display?.supportedModes?.maxOfOrNull { it.refreshRate } }.getOrNull() ?: 0f
+        window.attributes = window.attributes.apply {
+            preferredRefreshRate = runCatching { screenRate(display!!.supportedModes.map { it.refreshRate }, Prefs.fps) }.getOrDefault(0f)
         }
         if (Engine.android) holdStill()
         if (savedInstanceState == null) waitForPicture()

@@ -675,10 +675,10 @@ object Prefs {
         get() = p.getBoolean("microphone", false)
         set(v) = p.edit().putBoolean("microphone", v).apply()
 
-    /** As many pictures a second as the screen can show, up to 120. */
-    var smooth: Boolean
-        get() = p.getBoolean("smooth", true)
-        set(v) = p.edit().putBoolean("smooth", v).apply()
+    /** Pictures a second at most, 0: as many as the screen can show. Up to 2.0 there was only a switch for 60. */
+    var fps: Int
+        get() = p.getInt("fps", if (p.getBoolean("smooth", true)) 0 else 60)
+        set(v) = p.edit().putInt("fps", v).apply()
 
     /** A switch for a tablet on the log-in screen. */
     var tablet: Boolean
@@ -730,10 +730,14 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
                 "Processor cores for Linux", if (cores == all) "All $all" else "$cores of $all", "From the next start of a system. Fewer keep the phone cooler.", Pics.Bolt,
                 cores, 1..all, { cores = it },
             ) { Prefs.cores = if (cores == all) 0 else cores }
-            var smooth by remember { mutableStateOf(Prefs.smooth) }
-            Toggle("High refresh rate", "Up to 120 pictures a second if the screen can. Without it, 60: cooler, and lasts longer.", Pics.Monitor, smooth) {
-                smooth = it
-                Prefs.smooth = it
+            val screen = remember { runCatching { c.display!!.supportedModes.maxOf { it.refreshRate }.let(Math::round) }.getOrDefault(60) }
+            val rates = remember { frameRates(screen) }
+            var fps by remember { mutableIntStateOf(rates.indexOf(Prefs.fps).coerceAtLeast(0)) }
+            if (rates.size > 2) Amount(
+                "Frames per second", if (fps == 0) "Automatic: $screen here" else "${rates[fps]}", "Automatic is as many as the screen can show; a tablet or monitor says so itself. Fewer keep the phone cooler.", Pics.Monitor,
+                fps, 0..rates.lastIndex, { fps = it },
+            ) {
+                Prefs.fps = rates[fps]
                 if (Engine.running && !Engine.android) Native.refresh(c.linuxHz())
             }
             var gpu by remember { mutableStateOf(Prefs.keepOnGpu) }

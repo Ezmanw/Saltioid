@@ -27,7 +27,7 @@ const val ANDROID = "android"
  * carries the image: a read-only system disk, which all Androids here share, and
  * what a boot needs. Each Android has a data disk of its own.
  */
-class AndroidImage(private val c: Context) {
+class AndroidImage(private val c: Context, private val asset: (String) -> InputStream = { c.assets.open(it) }) {
     val dir = File(c.filesDir, "android")
     private val system get() = File(dir, "guest/system.img")
     private val bootLine get() = File(dir, "boot/kernel-command-line.txt")
@@ -55,7 +55,7 @@ class AndroidImage(private val c: Context) {
         step(96, "Making its disk")
         val layout = runCatching { find(JSONObject(File(dir, "guest/partition-layout.json").readText()), "data_disk") }.getOrNull() ?: JSONObject(DATA_DISK)
         // Not .gz: the build tools unpack such a file and take the ending off
-        dataDisk(data, gb.toLong() shl 30, layout, c.assets.open("metadata.ext4.gzip"))
+        dataDisk(data, gb.toLong() shl 30, layout, asset("metadata.ext4.gzip"))
     }
 
     fun delete() { dir.deleteRecursively() }

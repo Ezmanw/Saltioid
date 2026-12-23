@@ -215,6 +215,7 @@ class AppTest {
         var on = false
         ui.setContent { SaltioidTheme { SettingsScreen(false, { on = it }) {} } }
         ui.onNodeWithText("Tablet as the screen").performClick()
+        shot("settings")
         assertTrue(on)
     }
 

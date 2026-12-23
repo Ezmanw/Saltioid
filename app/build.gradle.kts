@@ -11,8 +11,8 @@ android {
         applicationId = "dev.saltioid"
         minSdk = 31
         targetSdk = 36
-        versionCode = 23
-        versionName = "2.0.1"
+        versionCode = 24
+        versionName = "2.0.2"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
