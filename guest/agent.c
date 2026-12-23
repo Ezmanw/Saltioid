@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -587,6 +588,14 @@ static int listen_on(unsigned port)
 
 int main(int argc, char **argv)
 {
+	/* "agent plain <command>": systemd lets a session wake the machine up, and
+	 * bubblewrap, so Flatpak and newer GTK's icons, refuses to run with any privilege */
+	if (argc > 2 && !strcmp(argv[1], "plain")) {
+		prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+		execvp(argv[2], argv + 2);
+		return 127;
+	}
+
 	struct pollfd p[3] = { { listen_on(5000), POLLIN, 0 }, { listen_on(5001), POLLIN, 0 }, { listen_on(5002), POLLIN, 0 } };
 
 	signal(SIGPIPE, SIG_IGN);

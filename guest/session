@@ -1,5 +1,6 @@
 #!/bin/sh
 # Starts one installed Wayland desktop: session <id>, a file in wayland-sessions.
+[ "$2" = plain ] || exec "$(dirname "$0")/agent" plain "$0" "$1" plain
 [ -r /etc/profile ] && . /etc/profile
 # KDE's costliest extras are off to begin with, once: its settings can turn them on
 light="${XDG_CONFIG_HOME:-$HOME/.config}/saltioid-light"

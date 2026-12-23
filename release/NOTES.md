@@ -10,6 +10,7 @@ Desktop Linux as an ordinary Android app, without root. And now a second Android
 - **Faster on the phone**: frames stay on the GPU, up to 120 Hz
 - **Clipboard and battery** are shared with Linux
 - **KDE starts light**: its blur is off at first, which should help with large windows (KDE settings, Desktop Effects, turns it on)
+- Fixed: Flatpak apps, and icons in newer GTK programs, could fail to start in some desktops, such as Xfce
 - Tap the desktop with **four fingers** to open the keyboard
 
 **A tablet as the screen**
