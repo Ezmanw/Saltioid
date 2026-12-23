@@ -1,5 +1,14 @@
 Desktop Linux as an ordinary Android app, without root. And now a second Android too.
 
+**New in 2.0.2**
+
+- Fixed: **Android 17 could not be installed** in 2.0. If you tried, add it again; there is nothing to download twice
+- Fixed: an installation that failed went away without saying why
+- **Google services** (microG) and **apps from Google Play** (Aurora Store) can be added to the Android in the app
+- **Up to 165 Hz**, and a slider for the frame rate
+- Frames wait less for the GPU, which should help with large windows
+- Fixed: closing the app at the wrong moment could turn off keeping frames on the GPU for good
+
 **New in 2.0**
 
 - **Sound**, and the microphone if you allow it
@@ -7,7 +16,7 @@ Desktop Linux as an ordinary Android app, without root. And now a second Android
 - **Many more systems**: openSUSE, Alpine, Void, Devuan, Gentoo, newer and older Debian, Ubuntu and Fedora, AlmaLinux, Rocky, CentOS Stream, Oracle Linux and openEuler, besides Debian, Ubuntu, Kali, Fedora and Arch
 - **Add another desktop** to a system you already have
 - **Android 17 in the app** (LineageOS 24, experimental): Sodioid is now part of Saltioid. Own apps and accounts, optional root, installs APKs and F-Droid, 660 MB to download
-- **Faster on the phone**: frames stay on the GPU, up to 120 Hz
+- **Faster on the phone**: frames stay on the GPU
 - **Clipboard and battery** are shared with Linux
 - **KDE starts light**: its blur is off at first, which should help with large windows (KDE settings, Desktop Effects, turns it on)
 - Fixed: Flatpak apps, and icons in newer GTK programs, could fail to start in some desktops, such as Xfce
