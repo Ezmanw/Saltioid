@@ -55,7 +55,8 @@ class VideoSender(private val sock: DatagramSocket, private val to: SocketAddres
         Datagrams.head(b, frame, piece, pieces, size)
         b.put(from, at, n)
         packet.length = Datagrams.HEAD + n
-        sock.send(packet)
+        // One that cannot leave is as good as lost on the way
+        try { sock.send(packet) } catch (e: java.io.IOException) { if (sock.isClosed) throw e }
         packets++
     }
 
@@ -157,7 +158,8 @@ class VideoReceiver(
             try {
                 sock.receive(p)
                 take(p.data, p.length)
-            } catch (e: SocketTimeoutException) { /* time to ask */ }
+            } catch (e: SocketTimeoutException) { /* time to ask */
+            } catch (e: java.net.PortUnreachableException) { /* the stream knows better whether the phone is gone */ }
             look()
         }
     }

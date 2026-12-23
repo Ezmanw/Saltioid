@@ -3,6 +3,7 @@ package dev.saltioid
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.PointerIcon
 import android.view.SurfaceHolder
@@ -44,17 +45,36 @@ class MirrorActivity : ComponentActivity() {
                     val d = resources.displayMetrics
                     m.copy(mmW = (m.w / d.xdpi * 25.4f).toInt(), mmH = (m.h / d.ydpi * 25.4f).toInt())
                 }
-                client = MirrorClient(address, intent.getIntExtra("port", 0), intent.getStringExtra("code")!!, intent.getStringExtra("phone"), mode, h.surface,
-                    (runCatching { display?.supportedModes?.maxOfOrNull { it.refreshRate } }.getOrNull() ?: 60f).toInt(), ::showCursor) { why ->
-                    runOnUiThread {
-                        if (why != null) Toast.makeText(this@MirrorActivity, why, Toast.LENGTH_LONG).show()
-                        finish()
-                    }
-                }.also { it.start() }
+                val hz = (runCatching { display?.supportedModes?.maxOfOrNull { it.refreshRate } }.getOrNull() ?: 60f).toInt()
+                fun connect() {
+                    client = MirrorClient(address, intent.getIntExtra("port", 0), intent.getStringExtra("code")!!, intent.getStringExtra("phone"), mode, h.surface, hz, ::showCursor) { why, lost ->
+                        runOnUiThread { ended(why, lost, ::connect) }
+                    }.also { it.start() }
+                }
+                connect()
             }
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) = Unit
-            override fun surfaceDestroyed(h: SurfaceHolder) { client?.stop() }
+            override fun surfaceDestroyed(h: SurfaceHolder) {
+                gone = true
+                client?.stop()
+            }
         })
+    }
+
+    private var gone = false
+    private var giveUpAt = 0L // while it tries to come back
+
+    /** A Wi-Fi that was away for a moment is no reason to start over. */
+    private fun ended(why: String?, lost: Boolean, again: () -> Unit) {
+        val now = SystemClock.elapsedRealtime()
+        if (why == null && lost) giveUpAt = now + 30_000 // it had a picture until now
+        if (!gone && lost && now < giveUpAt) {
+            if (why == null) Toast.makeText(this, "The connection was lost. Trying again", Toast.LENGTH_SHORT).show()
+            view.postDelayed({ if (!gone && !isFinishing) again() }, 700)
+            return
+        }
+        if (why != null && !gone) Toast.makeText(this, if (giveUpAt != 0L) "The phone cannot be reached any more" else why, Toast.LENGTH_LONG).show()
+        finish()
     }
 
     /** Linux' pointer as this tablet's own: it moves with the mouse, not with the video. */

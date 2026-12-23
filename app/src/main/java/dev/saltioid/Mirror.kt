@@ -143,6 +143,8 @@ class SecureChannel(input: InputStream, output: OutputStream, private val code: 
         const val PORT = 12 // send a greeting there, and the video comes back as datagrams
         const val MISSING = 13 // frame, its pieces; none: all
         const val ANEW = 14 // a whole picture, please: too much is lost
+        const val HERE = 15 // every second, both ways: silence means that the other one is gone
+        const val SILENCE = 5000
         const val VERSION = 4
 
         /** What [seal] is for. */
@@ -579,8 +581,8 @@ object MirrorHost {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitRate(w, h, h265))
             setInteger(MediaFormat.KEY_FRAME_RATE, hz)
-            // Whole pictures are many times larger, and each would be a hiccup. Nothing gets lost
-            // on the way, so the first is enough
+            // Whole pictures are many times larger, and each would be a hiccup. The tablet
+            // asks for one when it needs it
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, -1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_LATENCY, 1)
@@ -620,6 +622,10 @@ object MirrorHost {
         enc.start()
         ch.send(SecureChannel.SIZE, SecureChannel.ints(w, h, if (h265) 1 else 0))
         val quick = if (version >= 4) datagrams(sock, ch) else null
+        if (version >= 4) {
+            sock.soTimeout = SecureChannel.SILENCE
+            thread(name = "mirror-here") { while (!sock.isClosed) { runCatching { ch.send(SecureChannel.HERE, ByteArray(0)) }; Thread.sleep(1000) } }
+        }
         var number = 0
         slow.value = wifi.slow
         Native.refresh(hz)
@@ -716,7 +722,8 @@ class MirrorClient(
     private val surface: Surface,
     private val hz: Int = 60,
     private val onCursor: (IntArray?) -> Unit = {},
-    private val onEnd: (String?) -> Unit,
+    /** What to tell, and whether the connection was lost and not ended. */
+    private val onEnd: (String?, Boolean) -> Unit,
 ) : InputSink {
     @Volatile private var ch: SecureChannel? = null
     private val sock = Socket()
@@ -735,12 +742,14 @@ class MirrorClient(
             sock.tcpNoDelay = true
             runCatching { sock.trafficClass = 0xC0 }
             sock.connect(java.net.InetSocketAddress(address, port), 8000)
+            sock.soTimeout = 15_000 // the phone may still wait for the one before
             val c = SecureChannel(sock.getInputStream(), sock.getOutputStream(), code, false, listOfNotNull(key))
             met = true
             c.send(SecureChannel.HELLO, SecureChannel.ints(mode.w, mode.h, mode.mmW, mode.mmH, SecureChannel.VERSION,
                 if (hasHardware(MediaFormat.MIMETYPE_VIDEO_HEVC, false)) 1 else 0, hz))
             while (true) {
                 val (t, b) = c.receive()
+                if (!welcome) sock.soTimeout = 0 // a phone with an older version may have nothing to say
                 welcome = true
                 if (t == SecureChannel.WELCOME) {
                     if (b.size == 32 && phone != null) Pairs.setPhone(phone, b)
@@ -754,6 +763,9 @@ class MirrorClient(
                     show = thread(name = "mirror-show") { show(d) }
                     ch = c
                     shown = true
+                } else if (t == SecureChannel.HERE) {
+                    sock.soTimeout = SecureChannel.SILENCE
+                    post(SecureChannel.HERE)
                 } else if (t == SecureChannel.VIDEO) {
                     if (feed(dec ?: continue, b)) post(SecureChannel.ACK, decodeUs)
                 } else if (t == SecureChannel.PORT) {
@@ -778,9 +790,9 @@ class MirrorClient(
         Engine.log("mirror: ${r.exceptionOrNull()}")
         if (key != null && met && !welcome) {
             Pairs.setPhone(phone!!, null)
-            return@thread onEnd("The phone does not know this tablet any more. Enter its code once")
+            return@thread onEnd("The phone does not know this tablet any more. Enter its code once", false)
         }
-        onEnd(if (shown) null else "Could not connect. Check the code and that both devices are on the same Wi-Fi.")
+        onEnd(if (shown) null else "Could not connect. Check the code and that both devices are on the same Wi-Fi.", !stopped && r.exceptionOrNull() !is java.io.EOFException)
     }
 
     @Volatile private var done = false
@@ -876,7 +888,11 @@ class MirrorClient(
     override fun key(code: Int, down: Boolean) = post(SecureChannel.KEY, code, if (down) 1 else 0)
     override fun pointer(x: Int, y: Int, buttons: Int) = post(SecureChannel.POINTER, x, y, buttons)
     override fun scroll(dx: Int, dy: Int) = post(SecureChannel.SCROLL, dx, dy)
-    fun stop() { runCatching { sock.close() } }
+    @Volatile private var stopped = false
+    fun stop() {
+        stopped = true
+        runCatching { sock.close() }
+    }
 }
 
 data class Phone(val name: String, val address: java.net.InetAddress, val port: Int, val id: String? = null)
