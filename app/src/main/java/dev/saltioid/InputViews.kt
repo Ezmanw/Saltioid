@@ -96,6 +96,18 @@ fun onPicture(x: Float, y: Float, w: Int, h: Int, pw: Int, ph: Int): Pair<Int, I
     return at(x, vw, w) to at(y, vh, h)
 }
 
+/**
+ * What a tablet of w x h sends, as a place on the guest's picture: an Android keeps
+ * its own shape there, with bars beside it.
+ */
+fun pastBars(type: Int, v: IntArray, w: Int, h: Int, pw: Int, ph: Int) {
+    val i = when (type) { SecureChannel.TOUCH -> 1; SecureChannel.POINTER -> 0; else -> return }
+    if (v.size < i + 2 || pw <= 0 || ph <= 0 || Math.abs(pw.toLong() * h - ph.toLong() * w) * 100 <= pw.toLong() * h) return
+    val (x, y) = onPicture(v[i].toFloat() * w / Native.TOUCH_MAX, v[i + 1].toFloat() * h / Native.TOUCH_MAX, w, h, pw, ph)
+    v[i] = x
+    v[i + 1] = y
+}
+
 /** The guest's display with ten fingers. Nothing is ever drawn on top of it. */
 class DisplayView(context: Context, private val sink: InputSink, private val picture: () -> Pair<Int, Int> = { 0 to 0 }) : SurfaceView(context) {
     init {

@@ -682,6 +682,7 @@ object MirrorHost {
                         pace?.arrived(v.getOrNull(1))?.let { if (it > 0) times.arrived(it, v.firstOrNull() ?: 0) }
                     } else {
                         if (t == SecureChannel.POINTER) Native.bare(true) // the tablet draws it, without the video's delay
+                        Native.pictureSize().let { p -> pastBars(t, v, w, h, (p shr 32).toInt(), p.toInt()) }
                         input.take(t, v)
                     }
                 }

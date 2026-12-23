@@ -1,9 +1,9 @@
-# Publishes release/Saltioid.apk as a GitHub release when release/TAG changes on main.
+# Publishes release/Saltioid.apk as a GitHub release when release/TAG changes.
 # The APK is built and signed outside of GitHub: the signing key is not in this repository.
 name: Release
 on:
   push:
-    branches: [main]
+    branches: [main, claude/ecstatic-dirac-gh5tn6]
     paths: [release/TAG]
   workflow_dispatch:
 permissions:

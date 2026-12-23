@@ -82,6 +82,21 @@ class AppTest {
         shot("installing")
     }
 
+    @Test fun androidIsSetUp() {
+        var got: Any? = null
+        ui.setContent { SaltioidTheme { AndroidScreen({}) { gb, a, b -> got = Triple(gb, a, b) } } }
+        shot("android")
+        ui.onNodeWithText("Install").performClick()
+        assertTrue(got != null)
+    }
+
+    @Test fun androidNeedsNoPassword() {
+        val a = LinuxSystem("a", "Android", ANDROID, "", "", true)
+        ui.setContent { SaltioidTheme { LoginScreen(a, listOf(a), State.Ready("a", listOf(Session("android", "Android"))), {}, {}, {}, {}, tablet = false) } }
+        shot("android-home")
+        ui.onNodeWithText("Password").assertDoesNotExist()
+    }
+
     @Test fun login() {
         val ready = State.Ready("a", listOf(Session("sway", "Sway"), Session("phosh", "Phosh")))
         ui.setContent { SaltioidTheme { LoginScreen(sys, listOf(sys), ready, {}, {}, {}, {}, tablet = false) } }
@@ -112,7 +127,7 @@ class AppTest {
             .writeText("""{"name":"Debian 13 · Phosh","distro":"debian","desktop":"phosh","user":"u","ready":true}""")
         val s = Systems(c)
         assertEquals("Debian 13", s.list.value.single().name)
-        s.markReady(s.create(DISTROS[1], "phosh", "u", 1).id)
+        s.markReady(s.create(DISTROS[0], "phosh", "u", 1).id)
         s.rename("old", "  Couch ")
         s.rename("old", " ")
         assertEquals(setOf("Couch", "Debian 13 (2)"), Systems(c).list.value.map { it.name }.toSet())
@@ -125,6 +140,15 @@ class AppTest {
     }
 
     /** A recorder's display is offered but not used by itself. */
+    @Test fun tabletTouchesPassTheBars() {
+        val m = Native.TOUCH_MAX
+        fun at(x: Int, y: Int, pw: Int, ph: Int) = intArrayOf(3, x, y, 0).also { pastBars(SecureChannel.TOUCH, it, 2000, 1000, pw, ph) }.toList()
+        assertEquals(listOf(3, m / 2, m / 2, 0), at(m / 2, m / 2, 500, 1000).map { if (it in m / 2 - 40..m / 2 + 40) m / 2 else it })
+        assertEquals(listOf(3, 0, m, 0), at(m * 3 / 8 - 20, m, 500, 1000)) // the picture begins at 750 of 2000
+        assertEquals(listOf(3, 7, 9, 0), at(7, 9, 2000, 1000))
+        assertEquals(listOf(3, 7, 9, 0), at(7, 9, 0, 0)) // nothing was shown yet
+    }
+
     @Test fun virtualDisplayIsNoMonitor() {
         val m = ui.activity.getSystemService(android.hardware.display.DisplayManager::class.java)
         m.createVirtualDisplay("Recorder", 100, 100, 160, null, android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION)

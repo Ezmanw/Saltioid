@@ -209,7 +209,6 @@ fun Tile(text: String, icon: ImageVector, modifier: Modifier = Modifier, enabled
 fun Tiles(vararg all: (@Composable (Modifier) -> Unit)?) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     for (row in all.filterNotNull().chunked(2)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
         for (t in row) t(Modifier.weight(1f))
-        if (row.size == 1) Spacer(Modifier.weight(1f))
     }
 }
 

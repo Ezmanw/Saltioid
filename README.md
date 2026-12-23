@@ -1,20 +1,34 @@
 # Saltioid
 
-Desktop Linux as an ordinary Android app: no root, no VNC. A real Linux kernel ([Chlorioid](https://github.com/Ezmanw/Chlorioid), User-Mode Linux for arm64) runs inside the app, with the distribution's own systemd and a Wayland desktop on it.
+Desktop Linux as an ordinary Android app: no root, no VNC. A real Linux kernel ([Chlorioid](https://github.com/Ezmanw/Chlorioid), User-Mode Linux for arm64) runs inside the app, with a whole distribution and a Wayland desktop on it. It can run a second Android the same way.
 
-**v1 is a proof of concept.** It works, it is rough, and it has been used on one phone and one tablet.
+**v2 is still young.** It has been used on one phone and one tablet. What is marked *new* has been tested in an emulator and by automatic tests, but hardly on real devices.
 
 ## What it does
 
-- Installs Debian, Ubuntu, Kali, Fedora or Arch with Phosh, GNOME, KDE Plasma, Plasma Mobile, Xfce or Sway, or just a terminal. You can have several systems.
+- Installs Debian, Ubuntu, Fedora, Arch, openSUSE, Alpine and more, each with Phosh, GNOME, KDE Plasma, Plasma Mobile, Xfce, Sway or just a terminal, as far as the distribution has them. You can have several systems, and add desktops to one later (*new*).
 - Passes touch to Linux as real multi-touch, and 3D through virtio-gpu (virglrenderer on Mesa Zink) to the phone's Vulkan driver.
-- Fills the screen, turns with the phone, and tells Phosh where the camera is.
+- Plays Linux' sound, and lends it the microphone if you allow it (*new*).
+- Shares the clipboard and the battery's state with Linux (*new*).
+- Fills the screen, turns with the phone, runs at up to 120 Hz (*new*), and tells Phosh where the camera is.
 - Laptop mode: half open a folding phone and the lower half becomes a keyboard and touchpad.
-- Turns a tablet with the app into the screen: encrypted H.265 or H.264 over Wi-Fi, with touch, mouse and keyboard going back. The code is only needed once. Use the same version on both.
+- Turns a tablet with the app into the screen, with sound, touch, mouse and keyboard. See below.
 - Shows Linux on a monitor. Not tested on real hardware yet.
-- Mice and keyboards work as such, with Linux' own pointer.
 - Settings for how much memory and how many processor cores Linux gets.
-- Your Linux files are in Android's Files app, under Saltioid: a folder for each system, running or not.
+- Your files are in Android's Files app, under Saltioid: a folder for each system, running or not.
+
+## A tablet as the screen
+
+Encrypted H.265 or H.264 over Wi-Fi. The code is only needed once. Use the same version on both. From v2 on:
+
+- Each picture leaves at once as datagrams with parity. A lost packet is mended from the others or asked for again, and does not hold up what follows, as it would in a TCP stream. If datagrams do not get through, TCP carries the video.
+- The picture rate follows the tablet, up to 120 a second, and the bit rate and the number of pictures under way follow the network.
+- The mouse pointer is drawn by the tablet itself, without the video's delay.
+- The app says when the Wi-Fi is on the slow 2.4 GHz band.
+
+## Android in Android
+
+*New, experimental.* LineageOS 24 (Android 17) from [Kernarium's](https://github.com/imxieyi/Kernarium) Andarium project, downloaded from there (about 660 MB). It has apps and accounts of its own, optional root, and installs APKs and F-Droid from the app. Battery, clipboard, sensors, vibration, the hinge and files are passed on. No Google Play and no 32-bit apps. The code comes from Sodioid. The kernel's own tests pass in an emulator; the whole image has not been tried there.
 
 ## Install
 
@@ -24,16 +38,16 @@ Android may stop apps with many processes; the app says so when it applies and h
 
 ## Known problems
 
-- It can be laggy. Each finished frame is copied once from the GPU through memory.
+- Moving large windows can lag.
 - Parts of Chromium's window can be green when Linux is shown on the phone itself. Not on a tablet.
-- No sound. The battery shows as unknown.
 
 ## Build
 
-Needs the Android SDK and NDK, `aarch64-linux-gnu-gcc` and the `engine` submodule, whose scripts build the kernel, Mesa and virglrenderer.
+Needs the Android SDK and NDK, `aarch64-linux-gnu-gcc`, `pahole` and the `engine` submodule, whose scripts build the kernels, Mesa and virglrenderer.
 
 ```sh
 git submodule update --init
+PRODUCT=desktop engine/kernel/build.sh && PRODUCT=android engine/kernel/build.sh
 sh guest/build.sh && cp guest/out/initramfs.img app/src/main/assets/
 sh native/build.sh "$PWD/engine"
 ./gradlew assembleRelease

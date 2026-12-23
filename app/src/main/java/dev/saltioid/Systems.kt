@@ -33,12 +33,12 @@ private val EL = listOf("gnome", "plasma", "plasma-mobile", "terminal")
 
 /** The packages behind each are in guest/packages.sh; test/packages.sh checks them. */
 val DISTROS = listOf(
-    Distro(ANDROID, "Android 17", "LineageOS 24: a second, separate phone in this one", emptyList(), hue = 135f),
     Distro("debian", "Debian 13", "Steady, runs everything", hue = 340f, fresh = false),
     Distro("holo", "Arch Linux (Holo Core)", "Valve's ARM64 port of Arch, an early preview", listOf("plasma", "terminal"), hue = 225f, fresh = false),
     Distro("archarm", "Arch Linux ARM", "The community's port, with every desktop", hue = 200f, fresh = false),
     Distro("fedora", "Fedora 44", "New and polished", hue = 218f, fresh = false),
     Distro("ubuntu", "Ubuntu 26.04", "Familiar", hue = 18f, fresh = false),
+    Distro(ANDROID, "Android 17", "A second, separate phone in this one. Experimental", emptyList(), hue = 135f),
     Distro("tumbleweed", "openSUSE Tumbleweed", "Always the newest, well tested", NO_PHOSH, hue = 95f),
     Distro("alpine", "Alpine 3.25", "Tiny and quick to start", hue = 205f),
     Distro("kali", "Kali", "Security tools", group = DEBIANS, hue = 212f, fresh = false),

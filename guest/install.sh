@@ -125,7 +125,7 @@ try() { { "$@" 2>&1 || touch "$t/.failed"; } | follow; [ ! -e "$t/.failed" ] || 
 echo "$hostname" | grep -Eqx '[a-z0-9-]{1,63}' || hostname=saltioid
 echo "$hostname" > "$t/etc/hostname"
 printf '127.0.0.1 localhost %s\n::1 localhost\n' "$hostname" > "$t/etc/hosts"
-echo "/dev/ubda / ext4 noatime 0 1" > "$t/etc/fstab"
+echo "/dev/ubda / ext4 noatime 0 0" > "$t/etc/fstab"
 
 step 30 "Installing packages"
 case $family in
@@ -134,7 +134,8 @@ deb)
 	printf '#!/bin/sh\nexit 101\n' > "$t/usr/sbin/policy-rc.d"
 	chmod 755 "$t/usr/sbin/policy-rc.d"
 	[ "$distro" = ubuntu ] && printf 'Package: snapd\nPin: release *\nPin-Priority: -1\n' > "$t/etc/apt/preferences.d/no-snap"
-	sed -i 's|http://|https://|' "$t"/etc/apt/sources.list "$t"/etc/apt/sources.list.d/* 2>/dev/null
+	# Devuan's mirrors have no certificate for its name; the packages are signed
+	[ "$distro" = devuan ] || sed -i 's|http://|https://|' "$t"/etc/apt/sources.list "$t"/etc/apt/sources.list.d/* 2>/dev/null
 	apt="env DEBIAN_FRONTEND=noninteractive apt-get -y -q -o Acquire::Retries=5 -o Dpkg::Use-Pty=0"
 	try in_ $apt update || die "The package lists could not be loaded"
 	try in_ $apt install --no-install-recommends sudo curl ca-certificates locales passwd login dbus kmod udev $pk ||
