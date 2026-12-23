@@ -10,6 +10,24 @@ phosh*)
 		get || { apt-get update && get; } || exit 1
 	fi
 	;;
+plasma*)
+	# Up to 2.0.9 KDE came without what it only recommends. What the home screen
+	# and the scaling need comes first, the rest while it runs; tried once
+	if [ -x /usr/bin/apt-get ] && [ ! -e /var/lib/saltioid-kde ] && ! dpkg -s kscreen >/dev/null 2>&1; then
+		get() { apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends "$@"; }
+		few=kscreen
+		! dpkg -s libplasma6 >/dev/null 2>&1 || few="$few qml6-module-org-kde-kirigamiaddons-formcard qml6-module-qt-labs-platform qml6-module-qtquick-localstorage qt6-svg-plugins"
+		dpkg --configure -a
+		if apt-get update && get $few; then
+			touch /var/lib/saltioid-kde
+			. /etc/os-release
+			distro=$ID desktop=plasma
+			case $ID$VERSION_ID in debian12) distro=debian-12 ;; ubuntu24*) distro=ubuntu-24 ;; esac
+			die() { exit 0; }
+			( . "$(dirname "$0")/packages.sh"; get $pk ) &
+		fi
+	fi
+	;;
 esac
 # For sharing the clipboard, from 1.2 on; nobody waits for it, and it is tried once
 if ! command -v wl-copy >/dev/null && [ ! -e /var/lib/saltioid-clip ]; then

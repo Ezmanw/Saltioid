@@ -286,13 +286,11 @@ static void login(int fd, const char *user, const char *pass, const char *id)
  * The phone's camera hole and round corners, for Phosh. It looks its panel up by
  * the board's name among the ones built into gmobile; GLib can add files to those.
  */
-/*
- * Phosh's own settings may know another phone's DSI-1. Ours take the size
- * the screen really has, unless the user has written some.
- */
-static void phoc_ini(int scale)
+#define OURS "# Written by Saltioid"
+
+/* To write a file of settings anew, unless the user has taken it over */
+static FILE *settings(const char *path)
 {
-	static const char path[] = "/etc/phosh/phoc.ini", ours[] = "# Written by Saltioid";
 	char line[64] = "";
 	FILE *f = fopen(path, "re");
 
@@ -300,21 +298,63 @@ static void phoc_ini(int scale)
 		if (!fgets(line, sizeof(line), f))
 			line[0] = 0;
 		fclose(f);
-		if (strncmp(line, ours, sizeof(ours) - 1))
-			return;
+		if (strncmp(line, OURS, sizeof(OURS) - 1))
+			return NULL;
 	}
-	mkdir("/etc/phosh", 0755);
 	f = fopen(path, "we");
+	if (f)
+		fprintf(f, OURS " at every log-in. Remove this line to keep your changes.\n");
+	return f;
+}
+
+/* Phosh's own may know another phone's DSI-1. Ours take the size the screen really has. */
+static void phoc_ini(int scale)
+{
+	FILE *f;
+
+	mkdir("/etc/phosh", 0755);
+	f = settings("/etc/phosh/phoc.ini");
 	if (!f)
 		return;
-	fprintf(f, "%s at every log-in. Remove this line to keep your changes.\n"
-		"[output:DSI-1]\nscale = %d\n", ours, scale);
+	fprintf(f, "[output:DSI-1]\nscale = %d\n", scale);
+	fclose(f);
+}
+
+/*
+ * Plasma Mobile: a bar as high as the camera's hole reaches down, all in pixels
+ * of the screen. Newer ones have presets for phones, with a gap for the camera;
+ * older ones only a factor for the bar and what is in it. No hole: 0.
+ */
+static void plasma_bar(int bottom, int gap, int scale)
+{
+	bool presets = !access("/usr/share/plasma-mobile-device-presets", F_OK);
+	double k = (bottom / (double)scale - 4) / 18;	/* the bar is 18 k + 4 high */
+	FILE *f;
+
+	if (access("/usr/bin/startplasmamobile", F_OK))
+		return;
+	if (presets) {
+		mkdir("/usr/local/share/plasma-mobile-device-presets", 0755);
+		f = settings("/usr/local/share/plasma-mobile-device-presets/default.conf");
+		if (f) {
+			fprintf(f, "[Device]\nname=Saltioid\n");
+			if (bottom)
+				fprintf(f, "\n[Panels]\nstatusBarHeight=%d\n\n[Panels][Top]\ncenterSpacing=%d\n",
+					bottom > 22 * scale ? bottom : 22 * scale, gap);
+			fclose(f);
+		}
+	}
+	f = settings("/etc/xdg/plasmamobilerc");
+	if (!f)
+		return;
+	if (!presets && k > 1)
+		fprintf(f, "[General]\nstatusBarScaleFactor=%.2f\n", k < 2.2 ? k : 2.2);
 	fclose(f);
 }
 
 static bool panel(char *text)
 {
-	int w, h, mw, mh, r, scale, n, x, y, cw, ch, count = 0;
+	int w, h, mw, mh, r, scale, n, x, y, cw, ch, count = 0, bottom = 0, gap = 0;
 	FILE *f;
 
 	if (sscanf(text, "%d %d %d %d %d %d%n", &w, &h, &mw, &mh, &r, &scale, &n) != 6 || scale < 1)
@@ -328,11 +368,17 @@ static bool panel(char *text)
 		return false;
 	fprintf(f, "{\"name\": \"Saltioid\", \"x-res\": %d, \"y-res\": %d, \"width\": %d, \"height\": %d, "
 		"\"border-radius\": %d, \"cutouts\": [", w, h, mw, mh, r);
-	for (text += n; sscanf(text, "%d %d %d %d%n", &x, &y, &cw, &ch, &n) == 4; text += n)
+	for (text += n; sscanf(text, "%d %d %d %d%n", &x, &y, &cw, &ch, &n) == 4; text += n) {
 		fprintf(f, "%s{\"name\": \"notch\", \"path\": \"M %d,%d H %d V %d H %d Z\"}",
 			count++ ? ", " : "", x, y, x + cw, y + ch, x);
+		if (y + ch < h / 8 && y + ch > bottom) {	/* at the top */
+			bottom = y + ch;
+			gap = x < w / 2 && x + cw > w / 2 ? cw : 0;
+		}
+	}
 	fprintf(f, "]}\n");
 	fclose(f);
+	plasma_bar(bottom, gap, scale);
 	return true;
 }
 
