@@ -74,6 +74,21 @@ xbps:xfce) pk="xfce4-session xfce4-panel xfdesktop xfce4-settings Thunar xfce4-t
 xbps:sway) pk="sway foot wmenu" ;;
 *) die "Unknown desktop: $desktop" ;;
 esac
+# KDE only recommends much of what its settings, icons and home screen need, and
+# recommended packages are left out: scaling is in kscreen, for one
+case $family:$desktop in
+deb:plasma*)
+	pk="$pk plasma-desktop kscreen plasma-nm powerdevil kde-config-gtk-style kde-config-screenlocker breeze-gtk-theme kinfocenter plasma-systemmonitor plasma-discover kio-extras kde-spectacle xdg-desktop-portal-kde ksystemstats fonts-hack fonts-noto-color-emoji"
+	case $distro in
+	debian-12|ubuntu-24) ;;	# Plasma 5
+	*) pk="$pk qml6-module-org-kde-kirigamiaddons-formcard qml6-module-qt-labs-platform qml6-module-qtquick-localstorage qt6-svg-plugins kf6-breeze-icon-theme libkf6kcmutils-bin" ;;
+	esac ;;
+rpm:plasma*) pk="$pk plasma-desktop kscreen plasma-nm powerdevil kf6-kirigami-addons qt6-qtsvg breeze-icon-theme kde-gtk-config breeze-gtk kinfocenter plasma-systemmonitor plasma-discover kio-extras spectacle xdg-desktop-portal-kde ksystemstats" ;;
+arch:plasma*) pk="$pk plasma-desktop kscreen plasma-nm powerdevil kirigami-addons qt6-svg breeze-icons kde-gtk-config breeze-gtk kinfocenter plasma-systemmonitor discover kio-extras spectacle xdg-desktop-portal-kde ksystemstats" ;;
+suse:plasma*) pk="$pk plasma6-desktop kscreen6 plasma6-nm powerdevil6 kirigami-addons6 libQt6Svg6 kf6-breeze-icons kde-gtk-config6 kinfocenter6 plasma6-systemmonitor discover6 kio-extras spectacle xdg-desktop-portal-kde6 ksystemstats6" ;;
+apk:plasma*) pk="$pk plasma-desktop kscreen plasma-nm powerdevil kirigami-addons qt6-qtsvg breeze-icons kde-gtk-config breeze-gtk kinfocenter plasma-systemmonitor discover kio-extras spectacle xdg-desktop-portal-kde ksystemstats" ;;
+xbps:plasma*) pk="$pk kscreen powerdevil kirigami-addons qt6-svg breeze-icons kde-gtk-config breeze-gtk kinfocenter plasma-systemmonitor discover kio-extras spectacle xdg-desktop-portal-kde ksystemstats" ;;
+esac
 # What every desktop needs: Mesa's virgl and Venus drivers, sound, fonts, X programs
 if [ -n "$pk" ]; then
 	case $family in
@@ -84,6 +99,7 @@ if [ -n "$pk" ]; then
 	apk) pk="$pk mesa-dri-gallium mesa-egl mesa-gles mesa-vulkan-virtio xwayland pipewire pipewire-pulse pipewire-alsa wireplumber font-noto elogind polkit-elogind linux-pam xdg-desktop-portal wl-clipboard" ;;
 	xbps) pk="$pk mesa-dri xorg-server-xwayland pipewire alsa-pipewire wireplumber noto-fonts-ttf elogind polkit xdg-desktop-portal wl-clipboard" ;;
 	esac
+	[ "$distro" != holo ] || pk=$(echo "$pk" | sed 's/ kscreen / /; s/ breeze-gtk / /; s/ spectacle / /; s/ wl-clipboard//')	# not there
 	[ "$distro" != leap ] || pk=$(echo "$pk" | sed 's/libvulkan_virtio//')
 	# Devuan is Debian without systemd
 	[ "$distro" != devuan ] || pk=$(echo "$pk" | sed 's/dbus-user-session/dbus-x11/; s/libpam-systemd/libpam-elogind elogind polkitd/')

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -51,6 +52,17 @@ class AppTest {
         shot("welcome")
         ui.onNodeWithText("Arch Linux (Holo Core)").performClick()
         assertEquals("holo", picked?.id)
+    }
+
+    /** No password manager may ask to keep the password of a system. */
+    @Test fun noAutofill() {
+        ui.setContent { AccountScreen({}) { _, _, _ -> } }
+        ui.waitForIdle()
+        fun asked(v: android.view.View): Boolean = v.isImportantForAutofill || (v as? android.view.ViewGroup)?.let { g -> (0 until g.childCount).any { asked(g.getChildAt(it)) } } == true
+        val w = ui.activity.window
+        assertTrue(asked(w.decorView))
+        ui.runOnUiThread { noAutofill(w) }
+        assertFalse(asked(w.decorView))
     }
 
     @Test fun desktops() {
