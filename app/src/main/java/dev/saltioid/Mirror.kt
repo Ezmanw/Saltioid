@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
@@ -146,6 +147,7 @@ class SecureChannel(input: InputStream, output: OutputStream, private val code: 
         const val MISSING = 13 // frame, its pieces; none: all
         const val ANEW = 14 // a whole picture, please: too much is lost
         const val HERE = 15 // every second, both ways: silence means that the other one is gone
+        const val STATE = 16 // what the tablet waits for, see [waitingFor]; empty: there is a picture
         const val SILENCE = 5000
         const val VERSION = 4
 
@@ -666,6 +668,18 @@ object MirrorHost {
                 }
             }
         }
+        // Older tablets ignore it
+        if (new) thread(name = "mirror-state") {
+            var said: String? = null
+            var n = 0
+            while (!sock.isClosed) {
+                // The phone may show something else, and nobody there notices a logout
+                if (++n % 10 == 0 && !Engine.android && Engine.state.value is State.Ready) runCatching { runBlocking { Engine.desktopEnded() } }
+                val now = Engine.waiting()
+                if (now != said && runCatching { ch.send(SecureChannel.STATE, now.toByteArray()) }.isSuccess) said = now
+                Thread.sleep(300)
+            }
+        }
         var number = 0
         slow.value = wifi.slow
         Native.refresh(hz)
@@ -680,9 +694,12 @@ object MirrorHost {
             cursorChanged()
         }
         val sounds = Executors.newSingleThreadExecutor()
+        if (!sound) Engine.log("mirror: the tablet's version is too old for sound")
         if (sound) {
             val waiting = AtomicInteger()
+            val first = AtomicBoolean(true)
             sendSound = { b ->
+                if (first.getAndSet(false)) Engine.log("mirror: sound goes to the tablet")
                 // The card must not wait for the Wi-Fi; what cannot leave now is too late anyway
                 if (waiting.get() < 10) runCatching {
                     waiting.incrementAndGet()
@@ -763,6 +780,8 @@ class MirrorClient(
     private val surface: Surface,
     private val hz: Int = 60,
     private val onCursor: (IntArray?) -> Unit = {},
+    /** What the phone says there is to wait for; empty: there is a picture. */
+    private val onState: (String) -> Unit = {},
     /** What to tell, and whether the connection was lost and not ended. */
     private val onEnd: (String?, Boolean) -> Unit,
 ) : InputSink {
@@ -814,6 +833,9 @@ class MirrorClient(
                     beside = datagrams(c, d, SecureChannel.ints(b)[0])
                 } else if (t == SecureChannel.SOUND) {
                     (speaker ?: Speaker().also { speaker = it }).play(b)
+                } else if (t == SecureChannel.STATE) {
+                    told = true
+                    onState(b.decodeToString())
                 } else if (t == SecureChannel.CURSOR) {
                     onCursor(if (b.isEmpty()) null else SecureChannel.ints(b))
                 }
@@ -897,6 +919,7 @@ class MirrorClient(
         return runCatching { d.apply { configure(f, surface, null, 0); start() } }.getOrElse { d.release(); null }
     }
 
+    @Volatile private var told = false // a phone with an older version does not say what it waits for
     @Volatile private var decodeUs = 0 // on average
 
     /** Each frame the moment it is ready; of several, only the newest. */
@@ -916,6 +939,7 @@ class MirrorClient(
                 val took = (System.nanoTime() / 1000 - info.presentationTimeUs).coerceIn(1, 1_000_000).toInt()
                 decodeUs = if (decodeUs == 0) took else (decodeUs * 7 + took) / 8
                 d.releaseOutputBuffer(o, true)
+                if (!told) { told = true; onState("") }
             }
         }.onFailure { runCatching { sock.close() } }
     }

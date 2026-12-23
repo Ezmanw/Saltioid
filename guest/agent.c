@@ -352,6 +352,29 @@ static void plasma_bar(int bottom, int gap, int scale)
 	fclose(f);
 }
 
+/*
+ * KDE knows the phone's battery, and with a low one or after a while without a
+ * touch it would darken its picture or turn it off. The phone does that itself,
+ * with its real light. The user's own settings still come before these.
+ */
+static void plasma_power(void)
+{
+	static const char *const when[] = { "AC", "Battery", "LowBattery" };
+	FILE *f;
+
+	if (access("/usr/bin/startplasma-wayland", F_OK) && access("/usr/bin/startplasmamobile", F_OK))
+		return;
+	mkdir("/etc/xdg", 0755);
+	f = settings("/etc/xdg/powerdevilrc");
+	if (!f)
+		return;
+	for (int i = 0; i < 3; i++)
+		fprintf(f, "\n[%s][Display]\nDimDisplayWhenIdle=false\nTurnOffDisplayWhenIdle=false\n"
+			"UseProfileSpecificDisplayBrightness=false\n\n[%s][SuspendAndShutdown]\nAutoSuspendAction=0\n",
+			when[i], when[i]);
+	fclose(f);
+}
+
 static bool panel(char *text)
 {
 	int w, h, mw, mh, r, scale, n, x, y, cw, ch, count = 0, bottom = 0, gap = 0;
@@ -379,6 +402,7 @@ static bool panel(char *text)
 	fprintf(f, "]}\n");
 	fclose(f);
 	plasma_bar(bottom, gap, scale);
+	plasma_power();
 	return true;
 }
 

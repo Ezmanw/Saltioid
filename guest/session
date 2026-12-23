@@ -11,6 +11,14 @@ case $1 in plasma*) if [ ! -e "$light" ] && command -v kwriteconfig6 >/dev/null;
 	off kwinrc Plugins contrastEnabled
 	off baloofilerc "Basic Settings" Indexing-Enabled
 fi ;; esac
+# KDE darkened its picture with a low battery, and kept it so. It no longer does
+# (/etc/xdg/powerdevilrc): once, make it bright again
+bright="${XDG_CONFIG_HOME:-$HOME/.config}/saltioid-bright"
+case $1 in plasma*) if [ ! -e "$bright" ]; then
+	mkdir -p "${bright%/*}" && touch "$bright"
+	[ ! -w "${bright%/*}/kwinoutputconfig.json" ] ||
+		sed -i 's/"brightness": *[0-9.]*/"brightness": 1/' "${bright%/*}/kwinoutputconfig.json"
+fi ;; esac
 # Plasma Mobile's bar as high as the camera, unless the user has chosen another
 if [ "$1" = plasma-mobile ] && read -r bar 2>/dev/null < /run/saltioid/bar && command -v kwriteconfig6 >/dev/null; then
 	ours="${XDG_CONFIG_HOME:-$HOME/.config}/saltioid-bar"

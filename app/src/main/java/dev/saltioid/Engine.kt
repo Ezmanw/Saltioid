@@ -61,6 +61,22 @@ val State.busyWith get() = when (this) {
     else -> null
 }
 
+/** What a tablet that is the screen has to wait for, and what to do about it; empty when there is a picture. [drawn]: pictures since it started or somebody logged in, null: nobody has. */
+fun State.waitingFor(name: String, android: Boolean, drawn: Long?): String = when (this) {
+    is State.Installing -> "$name is being installed\nYour phone shows how far it is"
+    is State.Starting -> if (android && (drawn ?: 0) >= FIRST_FRAMES) "" else "$name is starting\nThis can take a minute"
+    is State.Stopping -> "$name is shutting down"
+    is State.Ready -> when {
+        drawn == null -> "Waiting for login\nEnter your password on your phone"
+        drawn < FIRST_FRAMES -> if (android) "$name is starting\nThis can take a minute" else "Waiting for the desktop\nThe first time can take a minute or two"
+        else -> ""
+    }
+    is State.Failed, State.Off -> "Nothing is running\nStart a system on your phone"
+}
+
+/** The first frame or two are often only black. */
+const val FIRST_FRAMES = 3L
+
 data class Session(val id: String, val name: String)
 
 data class Mode(val w: Int, val h: Int, val mmW: Int, val mmH: Int)
@@ -84,6 +100,25 @@ object Engine {
     /** Pictures drawn before this start. */
     @Volatile var framesBefore = 0L
         private set
+
+    /** Pictures drawn before the desktop that runs; null: nobody is logged in. */
+    @Volatile private var desktopFrom: Long? = null
+
+    /** For a tablet that is the screen: [waitingFor]. */
+    fun waiting(): String {
+        val s = state.value
+        val id = s.busyWith ?: (s as? State.Installing)?.id
+        val name = App.systems.list.value.find { it.id == id }?.name ?: "Linux"
+        return s.waitingFor(name, android, (if (android) framesBefore else desktopFrom)?.let { Native.frames() - it })
+    }
+
+    /** Is the desktop still there? It ends with a logout or a crash. */
+    suspend fun desktopEnded(): Boolean {
+        val from = desktopFrom
+        val gone = request("STATUS") in listOf("inactive", "failed")
+        if (gone && desktopFrom == from) desktopFrom = null // and not of a login meanwhile
+        return gone
+    }
 
     /** The display Linux is on has another size now. */
     fun size(m: Mode) { if (!android) Native.setSize(m.w, m.h, m.mmW, m.mmH) }
@@ -324,6 +359,7 @@ object Engine {
         val sys = App.systems.list.value.find { it.id == id }
         android = sys?.distro == ANDROID
         framesBefore = Native.frames()
+        desktopFrom = null
         val hz = c.linuxHz()
         Native.refresh(if (android && hz < 100) 60 else hz)
         Native.keepOnGpu(Prefs.keepOnGpu)
@@ -418,8 +454,11 @@ object Engine {
     /** null when the desktop starts, else why not. */
     suspend fun login(user: String, password: String, session: String, panel: List<String> = emptyList()): String? {
         if (panel.isNotEmpty()) request("PANEL", *panel.toTypedArray())
+        val before = Native.frames()
         val a = request("LOGIN", user, password, session) ?: return "Linux does not answer"
-        return if (a == "OK") null else a.removePrefix("ERR ")
+        if (a != "OK") return a.removePrefix("ERR ")
+        desktopFrom = before
+        return null
     }
 
     // ---- files of systems that are not running ----

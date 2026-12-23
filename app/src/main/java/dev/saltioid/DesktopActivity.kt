@@ -244,7 +244,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
             while (true) { // logged out, or the desktop crashed
                 delay(3000)
                 if (drawn == null && ++n < 40) drawn = Engine.request("RENDERER")?.also { Engine.renderer = it; Engine.log("Linux draws with: $it") }
-                if (Engine.request("STATUS") in listOf("inactive", "failed")) finish()
+                if (Engine.desktopEnded()) finish()
             }
         }
         if (Prefs.speed) lifecycleScope.launch {
@@ -310,8 +310,7 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         if (before < 0) return // opened again: it is there
         waiting = true
         lifecycleScope.launch {
-            // The first frame or two are often only black
-            while (Native.frames() < before + 3) delay(100)
+            while (Native.frames() < before + FIRST_FRAMES) delay(100)
             waiting = false
             curtain?.animate()?.alpha(0f)?.setDuration(350)?.withEndAction { curtain?.let(root::removeView); curtain = null }
         }

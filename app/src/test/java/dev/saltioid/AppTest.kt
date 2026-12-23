@@ -619,6 +619,20 @@ class AppTest {
         dir.deleteRecursively()
     }
 
+    @Test fun aTabletSaysWhatItWaitsFor() {
+        val ready = State.Ready("a", emptyList())
+        fun title(s: State, android: Boolean, drawn: Long?) = s.waitingFor("Debian", android, drawn).substringBefore('\n')
+        assertEquals("Nothing is running", title(State.Off, false, null))
+        assertEquals("Debian is starting", title(State.Starting("a"), false, null))
+        assertEquals("Waiting for login", title(ready, false, null))
+        assertEquals("Waiting for the desktop", title(ready, false, 0))
+        assertEquals("the first ones are only black", "Waiting for the desktop", title(ready, false, 2))
+        assertEquals("", title(ready, false, 3))
+        assertEquals("nobody logs in to Android", "Debian is starting", title(ready, true, 0))
+        assertEquals("its own start is a picture", "", title(State.Starting("a"), true, 3))
+        assertEquals("Debian is shutting down", title(State.Stopping("a"), false, 500))
+    }
+
     @Test fun aTabletThatIsTheScreenDecidesTheSize() {
         val c = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
         val phone = c.linuxMode()
