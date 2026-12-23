@@ -344,11 +344,11 @@ static void plasma_bar(int bottom, int gap, int scale)
 			fclose(f);
 		}
 	}
-	f = settings("/etc/xdg/plasmamobilerc");
+	/* It reads this only from the user's own settings: the session script puts it there */
+	f = fopen("/run/saltioid/bar", "we");
 	if (!f)
 		return;
-	if (!presets && k > 1)
-		fprintf(f, "[General]\nstatusBarScaleFactor=%.2f\n", k < 2.2 ? k : 2.2);
+	fprintf(f, "%.2f\n", presets || k < 1 ? 1 : k < 2.2 ? k : 2.2);
 	fclose(f);
 }
 

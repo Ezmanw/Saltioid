@@ -120,6 +120,9 @@ class Systems(private val context: Context) {
         list.value.find { it.id == id }?.let { save(it.copy(name = n)) }
     }
 
+    /** Which ramdisk an Android starts from, so it counts from the next start on. */
+    fun setRoot(id: String, on: Boolean) = list.value.find { it.id == id }?.let { save(it.copy(root = on)) }
+
     fun markReady(id: String) = list.value.find { it.id == id }?.let { save(it.copy(ready = true)) }
 
     fun delete(id: String) {

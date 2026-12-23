@@ -573,6 +573,9 @@ private fun AndroidPart(sys: LinuxSystem, ready: Boolean, starting: Boolean) {
                 } },
             )
         }
+        if (sys.ready) Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+            Toggle("Root", if (ready || starting) "With Magisk, only inside this Android. Counts from its next start on" else "With Magisk. Only inside this Android, never on your device.", Icons.Default.Lock, sys.root) { App.systems.setRoot(sys.id, it) }
+        }
         AnimatedVisibility(busy != null || said != null) {
             Card(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
                 Row(Modifier.padding(20.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {

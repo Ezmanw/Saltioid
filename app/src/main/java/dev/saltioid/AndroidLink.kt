@@ -268,9 +268,9 @@ class AndroidLink(private val c: Context, private val s: LinuxSystem) {
         private fun answer(s: Adb.Stream) = s.`in`.readBytes().decodeToString().trim()
 
         /** null when it worked, else what Android said. Bundles hold an app in several parts. */
-        fun install(f: File, name: String = f.name): String? = try {
+        fun install(f: File, name: String = f.name, how: String = "-r"): String? = try {
             if (bundles.none { name.endsWith(it, true) }) {
-                Adb.get().exec("cmd package install -r -S ${f.length()} 2>&1").use { s -> f.inputStream().use { it.into(s) }; result(answer(s)) }
+                Adb.get().exec("cmd package install $how -S ${f.length()} 2>&1").use { s -> f.inputStream().use { it.into(s) }; result(answer(s)) }
             } else ZipFile(f).use { z ->
                 val parts = z.entries().toList().filter { it.name.endsWith(".apk", true) && it.size > 0 }
                 if (parts.isEmpty()) return "There is no app in this file"
@@ -314,13 +314,13 @@ class AndroidLink(private val c: Context, private val s: LinuxSystem) {
         }
 
         /** An app from the internet, into the guest. [sha256] null: nobody says what it has to be. */
-        private fun fetch(c: Context, url: String, sha256: String?): String? {
+        private fun fetch(c: Context, url: String, sha256: String?, how: String = "-r"): String? {
             val f = File.createTempFile("app", null, c.cacheDir)
             return try {
                 val m = MessageDigest.getInstance("SHA-256")
                 DigestInputStream(open(url), m).use { i -> f.outputStream().use { i.copyTo(it) } }
                 if (sha256 != null && m.digest().joinToString("") { "%02x".format(it) } != sha256) return "The download's checksum is wrong"
-                install(f, "app.apk")
+                install(f, "app.apk", how)
             } catch (e: IOException) { e.message ?: "$e" } finally { f.delete() }
         }
 
@@ -341,9 +341,13 @@ class AndroidLink(private val c: Context, private val s: LinuxSystem) {
          */
         fun installGoogle(c: Context): String? = try {
             val index = JSONObject(open("$MICROG/index-v1.json").use { it.readBytes().decodeToString() })
-            listOf("com.google.android.gms", "com.android.vending").firstNotNullOfOrNull { p ->
+            val have = Adb.shell("cmd package list packages --show-versioncode")
+            // The framework is a few lines for older apps, and so old itself that Android wants to be asked twice
+            listOf("com.google.android.gms", "com.android.vending", "com.google.android.gsf").firstNotNullOfOrNull { p ->
                 val (name, sum) = newestOf(index, p) ?: return "microg.org has no $p"
-                fetch(c, "$MICROG/$name", sum)
+                val version = name.removePrefix("$p-").removeSuffix(".apk")
+                if (Regex("package:${Regex.escape(p)} versionCode:$version\\b") in have) null
+                else fetch(c, "$MICROG/$name", sum, if (p.endsWith("gsf")) "-r --bypass-low-target-sdk-block" else "-r")
             }.also {
                 // Messages to apps come through it: it has to stay awake
                 if (it == null) Adb.shell("cmd deviceidle whitelist +com.google.android.gms")

@@ -200,6 +200,7 @@ class AndroidTest {
             val real = JSONObject(java.io.File(f).readText())
             assertEquals("com.google.android.gms-252432038.apk", AndroidLink.newestOf(real, "com.google.android.gms")!!.first)
             assertEquals("com.android.vending-85222538.apk", AndroidLink.newestOf(real, "com.android.vending")!!.first)
+            assertEquals("com.google.android.gsf-8.apk", AndroidLink.newestOf(real, "com.google.android.gsf")!!.first)
         }
     }
 

@@ -11,6 +11,15 @@ case $1 in plasma*) if [ ! -e "$light" ] && command -v kwriteconfig6 >/dev/null;
 	off kwinrc Plugins contrastEnabled
 	off baloofilerc "Basic Settings" Indexing-Enabled
 fi ;; esac
+# Plasma Mobile's bar as high as the camera, unless the user has chosen another
+if [ "$1" = plasma-mobile ] && read -r bar 2>/dev/null < /run/saltioid/bar && command -v kwriteconfig6 >/dev/null; then
+	ours="${XDG_CONFIG_HOME:-$HOME/.config}/saltioid-bar"
+	key="--file plasmamobilerc --group General --key statusBarScaleFactor"
+	was=$(kreadconfig6 $key)
+	if [ -z "$was" ] || [ "$was" = "$(cat "$ours" 2>/dev/null)" ]; then
+		kwriteconfig6 $key "$bar" && echo "$bar" > "$ours"
+	fi
+fi
 for d in /usr/share/wayland-sessions /usr/local/share/wayland-sessions; do
 	[ -r "$d/$1.desktop" ] || continue
 	cmd=$(sed -n '/^\[Desktop Entry\]/,/^\[[^D]/s/^Exec=//p' "$d/$1.desktop" | head -n 1)

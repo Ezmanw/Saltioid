@@ -197,6 +197,16 @@ class AppTest {
         assertEquals(setOf("Couch", "Debian 13 (2)"), Systems(c).list.value.map { it.name }.toSet())
     }
 
+    @Test fun rootLater() {
+        val s = Systems(ui.activity)
+        val a = s.create(DISTROS.first { it.id == ANDROID }, ANDROID, "", 1)
+        assertFalse(a.root)
+        s.setRoot(a.id, true)
+        assertTrue(Systems(ui.activity).list.value.first { it.id == a.id }.root)
+        s.setRoot(a.id, false)
+        assertFalse(Systems(ui.activity).list.value.first { it.id == a.id }.root)
+    }
+
     @Test fun touchFollowsThePicture() {
         assertEquals(0 to Native.TOUCH_MAX, onPicture(0f, 2640f, 1080, 2640, 0, 0))
         assertEquals(0 to 0, onPicture(0f, 240f, 1080, 2640, 720, 1440)) // below the bar
