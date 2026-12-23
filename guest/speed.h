@@ -35,18 +35,37 @@ static double t_clock(void)
 	return (now_us() - t) / 5000;
 }
 
-static double t_page(void)
+static double fill(int fd)
 {
 	size_t n = 8 << 20;
 	double t = now_us();
-	char *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	char *p = mmap(NULL, n, PROT_READ | PROT_WRITE, fd < 0 ? MAP_PRIVATE | MAP_ANONYMOUS : MAP_SHARED, fd, 0);
 
 	if (p == MAP_FAILED)
 		return 0;
 	for (size_t i = 0; i < n; i += 4096)
 		p[i] = 1;
+	/* None may be missing, mixed up or anything but new */
+	for (size_t i = 0; i < n; i += 4096)
+		if (p[i] != 1 || p[i + 1] || p[i + 4095])
+			return -1;
 	munmap(p, n);
 	return (now_us() - t) / (n / 4096);
+}
+
+static double t_page(void)
+{
+	return fill(-1);
+}
+
+/* What programs draw their windows into */
+static double t_window(void)
+{
+	int fd = memfd_create("speed", MFD_CLOEXEC);
+	double t = ftruncate(fd, 8 << 20) ? 0 : fill(fd);
+
+	close(fd);
+	return t;
 }
 
 /* There and back between two programs, as between an app and the display */
@@ -152,6 +171,7 @@ static void speed(int fd)
 {
 	static const struct { const char *name; double (*f)(void); } all[] = {
 		{ "Ask the kernel", t_call }, { "Read the clock", t_clock }, { "New memory, 4 KB", t_page },
+		{ "New picture, 4 KB", t_window },
 		{ "Program to program", t_talk }, { "Start a program", t_fork },
 	};
 	char was[16] = "20";
