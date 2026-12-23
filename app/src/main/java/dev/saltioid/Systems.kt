@@ -51,7 +51,6 @@ val DISTROS = listOf(
     Distro("void", "Void", "Independent, quick, without systemd", listOf("gnome", "plasma", "xfce", "sway", "terminal"), ROLLING, 145f),
     Distro("alpine-edge", "Alpine Edge", "Alpine's newest packages", group = ROLLING, hue = 190f),
     Distro("gentoo", "Gentoo", "Built from source, by you", listOf("terminal"), ROLLING, 255f),
-    Distro("alt", "ALT Sisyphus", "RPM packages with apt", listOf("terminal"), ROLLING, 48f),
     Distro("leap", "openSUSE Leap 16.1", "Steady openSUSE", NO_PHOSH, SERVERS, 120f),
     Distro("alma", "AlmaLinux 10", "Works like Red Hat's", EL, SERVERS, 215f),
     Distro("rocky", "Rocky Linux 10", "Works like Red Hat's", EL, SERVERS, 160f),

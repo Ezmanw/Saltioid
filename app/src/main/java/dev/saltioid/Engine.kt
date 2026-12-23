@@ -362,7 +362,9 @@ object Engine {
         if (fd < 0) return@withContext null
         val pfd = ParcelFileDescriptor.adoptFd(fd)
         runCatching {
-            Os.write(pfd.fileDescriptor, lines.joinToString("\n").toByteArray(), 0, lines.joinToString("\n").toByteArray().size)
+            val b = lines.joinToString("\n").toByteArray()
+            var at = 0
+            while (at < b.size) at += Os.write(pfd.fileDescriptor, b, at, b.size - at)
             Os.shutdown(pfd.fileDescriptor, OsConstants.SHUT_WR)
             ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes().decodeToString().trim() }
         }.getOrNull()?.ifEmpty { null }

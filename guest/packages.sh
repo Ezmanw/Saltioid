@@ -25,7 +25,6 @@ alpine) family=apk image=alpine/3.25 ;;
 alpine-edge) family=apk image=alpine/edge ;;
 void) family=xbps image=voidlinux/current ;;
 gentoo) family=gentoo image=gentoo/current variant=systemd ;;
-alt) family=alt image=alt/Sisyphus ;;
 archarm) family=arch image=archlinux/current ;;
 holo) family=arch image=$holo/$holo_v/system.rootfs.zst ;;
 *) die "Unknown system: $distro" ;;

@@ -66,7 +66,14 @@ object Bridge {
         seen = about.timestamp
         val t = runCatching { b.primaryClip?.getItemAt(0)?.coerceToText(App.app)?.toString() }.getOrNull()?.takeIf { it.isNotEmpty() && it != last && it.length < 120_000 } ?: return
         last = t
-        android?.clip(t) ?: scope.launch { Engine.request("CLIPSET", t) }
+        val a = android
+        if (a != null) a.clip(t) else scope.launch {
+            // A desktop that is only just starting has no clipboard yet
+            for (n in 1..20) {
+                if (last != t || !Engine.running || Engine.request("CLIPSET", t) == "OK") return@launch
+                delay(3000)
+            }
+        }
     }
 
     /** It goes out of view: Linux is asked what was copied. Android guests say so by themselves. */

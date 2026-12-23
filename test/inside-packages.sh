@@ -18,7 +18,7 @@ in_() { chroot $r /usr/bin/env PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_
 if [ -n "$new" ]; then
 	x=$(ask extra); [ -z "$x" ] || in_ sh -c "$x" >/new/.extra.log 2>&1 || { echo "FAIL $d extra:"; tail -n 4 /new/.extra.log; }
 	case $f in
-	deb|alt) in_ apt-get -q update 2>&1 | grep -E '^(E|W):' | head -3 ;;
+	deb) in_ apt-get -q update 2>&1 | grep -E '^(E|W):' | head -3 ;;
 	suse) in_ zypper -n ref 2>&1 | tail -n 1 ;;
 	apk) in_ apk update 2>&1 | tail -n 1 ;;
 	xbps) in_ xbps-install -Syu xbps 2>&1 | tail -n 1; in_ xbps-install -S >/dev/null 2>&1 ;;
@@ -37,7 +37,6 @@ for k in ${ONLY:-terminal phosh gnome plasma plasma-mobile xfce sway}; do
 	suse) o=$(in_ zypper -n install --no-recommends -D sudo $pk 2>&1); s=$? ;;
 	apk) o=$(in_ apk add -s sudo $pk 2>&1); s=$? ;;
 	xbps) o=$(in_ xbps-install -n sudo $pk 2>&1); s=$? ;;
-	alt) o=$(in_ apt-get -s install sudo $pk 2>&1); s=$? ;;
 	gentoo) o= s=0 ;;
 	*) o=$(in_ pacman -Sp --needed --print-format %n sudo $pk 2>&1); s=$? ;;
 	esac

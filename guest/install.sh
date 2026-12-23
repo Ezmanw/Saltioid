@@ -189,14 +189,6 @@ xbps)
 	in_ xbps-remove -yO >/dev/null 2>&1
 	admin=wheel
 	;;
-alt)
-	try in_ apt-get update || die "The package lists could not be loaded"
-	try in_ apt-get -y install sudo su systemd-networkd udev $pk || die "The packages could not be installed"
-	in_ apt-get clean
-	in_ control sudo public 2>/dev/null
-	in_ control sudowheel enabled 2>/dev/null
-	admin=wheel
-	;;
 gentoo)	# no sudo in the image, and Portage's tree takes long: su does until there is one
 	admin=wheel keep_root=y
 	;;
