@@ -660,6 +660,17 @@ private fun TabletSwitch() {
         Toggle("Tablet", if (client != null) (if (slow) "Connected, but on slow 2.4 GHz Wi-Fi. 5 GHz lags far less" else "Connected") else code?.let { "Code $it" } ?: "Show Linux on it", Pics.Tablet, code != null) {
             if (it) MirrorHost.start(c.applicationContext) else MirrorHost.stop()
         }
+        if (remember { Direct.possible(c) }) {
+            var direct by remember { mutableStateOf(Direct.on && Direct.allowed(c)) }
+            val how by Direct.state.collectAsState()
+            fun set(on: Boolean) { direct = on; MirrorHost.direct(c.applicationContext, on) }
+            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { set(Direct.allowed(c)) }
+            Toggle(
+                "Wi-Fi Direct (experimental)",
+                if (direct && how.isNotEmpty()) how else "Tablet and phone without a router. Connect once the usual way, then the tablet can do it. Normal Wi-Fi may pause meanwhile.",
+                Pics.Bolt, direct,
+            ) { if (it && !Direct.allowed(c)) ask.launch(Direct.permissions) else set(it) }
+        }
     }
 }
 
@@ -945,6 +956,27 @@ fun MirrorScreen(onBack: () -> Unit) {
                 Text("Both need the same Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        var joining by remember { mutableStateOf<String?>(null) }
+        var why by remember { mutableStateOf<String?>(null) }
+        val nets = remember(known) { Direct.phones().filter { Pairs.phone(it.key) != null } }
+        fun join(id: String) {
+            val n = nets[id] ?: return
+            joining = id
+            why = null
+            Direct.join(c, n) { a, w ->
+                joining = null
+                why = w
+                if (a != null) connect(Phone(n.phone, a, n.port, id))
+            }
+        }
+        var wanted by remember { mutableStateOf("") }
+        val askDirect = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (Direct.allowed(c)) join(wanted) else why = "Android needs this permission for Wi-Fi Direct" }
+        DisposableEffect(Unit) { onDispose { if (nets.isNotEmpty()) Direct.leave() } }
+        for ((id, n) in nets) BigButton(if (joining == id) "Connecting to ${n.phone}" else "${n.phone}, directly", {
+            wanted = id
+            if (Direct.allowed(c)) join(id) else askDirect.launch(Direct.permissions)
+        }, enabled = joining == null, icon = Pics.Bolt)
+        why?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         for (p in phones) BigButton(p.name, { connect(p) }, Modifier.appear(0), enabled = p.id in known || code.count { it.isLetterOrDigit() } == 8, icon = Icons.Default.Phone)
         OutlinedTextField(code, { code = it.uppercase() }, Modifier.fillMaxWidth(), label = { Text("Code from the phone") },
             supportingText = { Text("Only the first time") }, singleLine = true, shape = MaterialTheme.shapes.medium, leadingIcon = { Icon(Icons.Default.Lock, null) })

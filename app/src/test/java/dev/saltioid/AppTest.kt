@@ -619,6 +619,18 @@ class AppTest {
         dir.deleteRecursively()
     }
 
+    @Test fun aTabletLearnsThePhonesOwnNetwork() {
+        val n = Direct.mine(47126)
+        assertEquals("the same each time", n, Direct.mine(47126))
+        assertEquals(n, Direct.Net.of(n.toString()))
+        android.net.wifi.p2p.WifiP2pConfig.Builder().setNetworkName(n.name).setPassphrase(n.password).build() // throws if Android does not like it
+        for (bad in listOf("", "Home\npassword1\n1\nx", "DIRECT-ab\nshort\n1\nx", "DIRECT-ab\npassword1\n0\nx", "DIRECT-ab\npassword1\n1")) assertEquals(bad, null, Direct.Net.of(bad))
+        Direct.learn("p1", n.toString())
+        assertEquals(mapOf("p1" to n), Direct.phones())
+        Direct.learn("p1", "") // the phone has turned it off
+        assertEquals(emptyMap<String, Direct.Net>(), Direct.phones())
+    }
+
     @Test fun anUpdateTriesTheGpuAgain() {
         val c = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val tries = java.io.File(c.cacheDir, "run/gpu-share.try").apply { parentFile!!.mkdirs(); writeText("xx") }

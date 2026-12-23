@@ -11,6 +11,14 @@ case $1 in plasma*) if [ ! -e "$light" ] && command -v kwriteconfig6 >/dev/null;
 	off kwinrc Plugins contrastEnabled
 	off baloofilerc "Basic Settings" Indexing-Enabled
 fi ;; esac
+# Discover looks for updates after every login, which keeps a phone busy for minutes.
+# Once: its own icon still does it, and KDE's autostart settings turn this on again
+quiet="${XDG_CONFIG_HOME:-$HOME/.config}/saltioid-quiet"
+case $1 in plasma*) if [ ! -e "$quiet" ]; then
+	mkdir -p "${quiet%/*}/autostart" && touch "$quiet"
+	off="${quiet%/*}/autostart/org.kde.discover.notifier.desktop"
+	[ -e "$off" ] || printf '[Desktop Entry]\nType=Application\nName=Discover\nExec=true\nHidden=true\n' > "$off"
+fi ;; esac
 # KDE darkened its picture with a low battery, and kept it so. It no longer does
 # (/etc/xdg/powerdevilrc): once, make it bright again
 bright="${XDG_CONFIG_HOME:-$HOME/.config}/saltioid-bright"

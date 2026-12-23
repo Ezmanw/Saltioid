@@ -148,6 +148,7 @@ class SecureChannel(input: InputStream, output: OutputStream, private val code: 
         const val ANEW = 14 // a whole picture, please: too much is lost
         const val HERE = 15 // every second, both ways: silence means that the other one is gone
         const val STATE = 16 // what the tablet waits for, see [waitingFor]; empty: there is a picture
+        const val DIRECT = 17 // how to join the phone's own network, [Direct.Net]; empty: it has none
         const val SILENCE = 5000
         const val VERSION = 4
 
@@ -478,6 +479,15 @@ object MirrorHost {
     private var server: ServerSocket? = null
     private var nsd: Pair<NsdManager, NsdManager.RegistrationListener>? = null
 
+    private const val PORT = 47126
+
+    /** The user has turned Wi-Fi Direct on or off. */
+    fun direct(c: Context, on: Boolean) {
+        Direct.on = on
+        val s = server ?: return
+        if (on) Direct.host(c, Direct.mine(s.localPort)) else Direct.leave()
+    }
+
     fun newCode(): String {
         val abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // nothing that looks alike
         val r = SecureRandom()
@@ -486,9 +496,11 @@ object MirrorHost {
 
     fun start(c: Context) {
         if (server != null) return
-        val s = ServerSocket(0)
+        // Over Wi-Fi Direct nobody announces the port: the same one each time, if it is free
+        val s = runCatching { ServerSocket(PORT) }.getOrElse { ServerSocket(0) }
         server = s
         code.value = newCode()
+        if (Direct.on) Direct.host(c, Direct.mine(s.localPort))
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(i: NsdServiceInfo) = Unit
             override fun onRegistrationFailed(i: NsdServiceInfo, e: Int) = Engine.log("mirror: not announced ($e)")
@@ -522,6 +534,7 @@ object MirrorHost {
     }
 
     fun stop() {
+        if (Direct.on) Direct.leave()
         nsd?.let { (m, l) -> runCatching { m.unregisterService(l) } }
         nsd = null
         runCatching { server?.close() }
@@ -547,6 +560,8 @@ object MirrorHost {
         val new = hello.size > 4 // it says when frames arrive
         hz = hello.getOrElse(6) { 60 }.let { atMost(it, Prefs.fps) }
         if (new) ch.send(SecureChannel.WELCOME, if (ch.paired) ByteArray(0) else Pairs.newTablet())
+        // Older tablets ignore it
+        if (new) ch.send(SecureChannel.DIRECT, (server?.takeIf { Direct.on }?.let { Direct.mine(it.localPort).toString() } ?: "").toByteArray())
         // Every pixel of the tablet if the encoder can, and H.265, which needs about half the bits
         val kinds = if (hello.size > 5 && hello[5] == 1) listOf(true, false) else listOf(false)
         val tries = listOf(4096, 2560, 1920, 1280).flatMap { m -> kinds.flatMap { k -> listOf(Triple(m, k, true), Triple(m, k, false)) } }
@@ -833,6 +848,8 @@ class MirrorClient(
                     beside = datagrams(c, d, SecureChannel.ints(b)[0])
                 } else if (t == SecureChannel.SOUND) {
                     (speaker ?: Speaker().also { speaker = it }).play(b)
+                } else if (t == SecureChannel.DIRECT) {
+                    if (phone != null) Direct.learn(phone, b.decodeToString())
                 } else if (t == SecureChannel.STATE) {
                     told = true
                     onState(b.decodeToString())
