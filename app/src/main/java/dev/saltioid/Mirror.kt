@@ -26,7 +26,9 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
@@ -201,8 +203,22 @@ class Pace(private val most: Int, private val now: () -> Long = System::nanoTime
         trip += took
         acks++
         quickest = minOf(quickest, took)
+        usual = (usual * 7 + took) / 8
         go()
         return took / 1000
+    }
+
+    private var nudged = 0L
+    private var usual = 30_000_000L // trip
+
+    /** The newest frame under way if it is high time that one had arrived, at most every 40 ms. */
+    @Synchronized
+    fun overdue(): Int? {
+        val t = now()
+        val oldest = sent.firstOrNull() ?: return null
+        if (t - oldest.second < maxOf(60_000_000, usual * 2) || t - nudged < 40_000_000) return null
+        nudged = t
+        return sent.last().first
     }
 
     private fun go() {
@@ -622,9 +638,33 @@ object MirrorHost {
         enc.start()
         ch.send(SecureChannel.SIZE, SecureChannel.ints(w, h, if (h265) 1 else 0))
         val quick = if (version >= 4) datagrams(sock, ch) else null
+        val direct = AtomicReference(quick?.second) // null: in the stream
+        val config = AtomicReference<ByteArray>()
+        val seen = AtomicBoolean() // a datagram has arrived
+        fun whole() {
+            pace?.lost()
+            runCatching { enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+            Native.again() // even if nothing moves
+        }
         if (version >= 4) {
             sock.soTimeout = SecureChannel.SILENCE
-            thread(name = "mirror-here") { while (!sock.isClosed) { runCatching { ch.send(SecureChannel.HERE, ByteArray(0)) }; Thread.sleep(1000) } }
+            thread(name = "mirror-here") {
+                var n = 0
+                var waiting = 0
+                while (!sock.isClosed) {
+                    if (n++ % 50 == 0) runCatching { ch.send(SecureChannel.HERE, ByteArray(0)) }
+                    Thread.sleep(20)
+                    val q = direct.get() ?: continue
+                    val late = pace?.overdue()
+                    if (late != null) runCatching { q.nudge(late) }
+                    if (seen.get() || late == null || ++waiting < 40) continue
+                    // The greeting came through, but nothing goes the other way
+                    Engine.log("mirror: datagrams do not arrive, the stream has to do")
+                    direct.set(null)
+                    runCatching { config.get()?.let { ch.send(SecureChannel.VIDEO, it) } }
+                    whole()
+                }
+            }
         }
         var number = 0
         slow.value = wifi.slow
@@ -665,7 +705,9 @@ object MirrorHost {
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) pace?.sending(info.size, n)
                     val drawn = info.presentationTimeUs
                     val ready = System.nanoTime() / 1000
-                    if (quick != null) quick.second.send(n, ch.seal(SecureChannel.FRAME, n.toLong(), out)) else ch.send(SecureChannel.VIDEO, out)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) config.set(out)
+                    val q = direct.get()
+                    if (q != null) q.send(n, ch.seal(SecureChannel.FRAME, n.toLong(), out)) else ch.send(SecureChannel.VIDEO, out)
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) times.sent(ready - drawn, System.nanoTime() / 1000 - ready, out.size)
                     times.report()?.let { timing.value = "$it\n${w}x$h, ${enc.name}, $band" }
                     pace?.report()?.let { Engine.log("mirror: $it") }
@@ -681,10 +723,9 @@ object MirrorHost {
                         pace?.again(v.size)
                         quick?.second?.again(v[0], v.drop(1))
                     } else if (t == SecureChannel.ANEW) {
-                        pace?.lost()
-                        enc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
-                        Native.again() // even if nothing moves
+                        whole()
                     } else if (t == SecureChannel.ACK) {
+                        if (v.size > 1) seen.set(true)
                         pace?.arrived(v.getOrNull(1))?.let { if (it > 0) times.arrived(it, v.firstOrNull() ?: 0) }
                     } else {
                         if (t == SecureChannel.POINTER) Native.bare(true) // the tablet draws it, without the video's delay

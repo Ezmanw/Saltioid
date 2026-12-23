@@ -40,7 +40,7 @@ object Datagrams {
 
 /** On the phone. [send] is called for one frame after another, [again] from any thread. */
 class VideoSender(private val sock: DatagramSocket, private val to: SocketAddress) {
-    private class Kept(val frame: Int, val data: ByteArray)
+    internal class Kept(val frame: Int, val data: ByteArray)
     private val kept = arrayOfNulls<Kept>(64)
     private val buf = ByteArray(Datagrams.HEAD + Datagrams.PIECE)
     private val packet = DatagramPacket(buf, buf.size, to)
@@ -65,13 +65,20 @@ class VideoSender(private val sock: DatagramSocket, private val to: SocketAddres
         one(k.frame, i, n, k.data.size, k.data, i * Datagrams.PIECE, minOf(Datagrams.PIECE, k.data.size - i * Datagrams.PIECE))
     }
 
+    internal fun keep(frame: Int, data: ByteArray) = Kept(frame, data).also { synchronized(kept) { kept[frame and 63] = it } }
+
     fun send(frame: Int, data: ByteArray) {
-        val k = Kept(frame, data)
-        synchronized(kept) { kept[frame and 63] = k }
+        val k = keep(frame, data)
         val n = Datagrams.pieces(data.size)
         for (i in 0 until n) piece(k, i)
         val p = Datagrams.parities(n)
         for (i in 0 until p) one(frame, n + i, n, data.size, Datagrams.parity(data, i, p), 0, Datagrams.PIECE)
+    }
+
+    /** One piece of it once more: who got nothing of the last frames learns that there were any, and asks. */
+    fun nudge(frame: Int) {
+        val k = synchronized(kept) { kept[frame and 63] }?.takeIf { it.frame == frame } ?: return
+        piece(k, 0)
     }
 
     /** No pieces named: all of it, as nothing has come. */

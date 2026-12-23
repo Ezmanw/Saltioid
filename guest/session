@@ -1,6 +1,15 @@
 #!/bin/sh
 # Starts one installed Wayland desktop: session <id>, a file in wayland-sessions.
 [ -r /etc/profile ] && . /etc/profile
+# KDE's costliest extras are off to begin with, once: its settings can turn them on
+light="${XDG_CONFIG_HOME:-$HOME/.config}/saltioid-light"
+case $1 in plasma*) if [ ! -e "$light" ] && command -v kwriteconfig6 >/dev/null; then
+	mkdir -p "${light%/*}" && touch "$light"
+	off() { [ -n "$(kreadconfig6 --file "$1" --group "$2" --key "$3")" ] || kwriteconfig6 --file "$1" --group "$2" --key "$3" --type bool false; }
+	off kwinrc Plugins blurEnabled
+	off kwinrc Plugins contrastEnabled
+	off baloofilerc "Basic Settings" Indexing-Enabled
+fi ;; esac
 for d in /usr/share/wayland-sessions /usr/local/share/wayland-sessions; do
 	[ -r "$d/$1.desktop" ] || continue
 	cmd=$(sed -n '/^\[Desktop Entry\]/,/^\[[^D]/s/^Exec=//p' "$d/$1.desktop" | head -n 1)

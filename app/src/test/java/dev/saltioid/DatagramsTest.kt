@@ -102,6 +102,47 @@ class DatagramsTest {
         assertTrue(got.containsAll((after until 200).toList()))
     }
 
+    /** The last frames get lost and nothing follows: one piece is enough to get them all. */
+    @Test fun theLastFramesAreNotForgotten() {
+        val rx = DatagramSocket(0, home)
+        val tx = DatagramSocket(0, home)
+        val sender = VideoSender(tx, InetSocketAddress(home, rx.localPort))
+        val nowhere = DatagramSocket(0, home)
+        val got = Collections.synchronizedList(ArrayList<Int>())
+        val r = VideoReceiver(rx, { n, b -> assertArrayEquals(frame(n), b); got += n; true }, { _, _ -> false }, { n, p -> sender.again(n, p) }, { error("nothing is lost for good") })
+        thread { runCatching { r.run() } }
+        for (n in 0..4) sender.send(n, frame(n))
+        Thread.sleep(100)
+        assertEquals((0..4).toList(), got.toList())
+        // 5 to 7 go where nobody is, but the sender has them
+        val far = VideoSender(tx, InetSocketAddress(home, nowhere.localPort))
+        for (n in 5..7) { far.send(n, frame(n)); sender.keep(n, frame(n)) }
+        Thread.sleep(50)
+        sender.nudge(7)
+        Thread.sleep(200)
+        assertEquals((0..7).toList(), got.toList())
+        rx.close(); tx.close(); nowhere.close()
+    }
+
+    @Test fun overdueFramesAreNoticed() {
+        var t = 1_000_000_000L
+        val held = ArrayList<Boolean>()
+        val p = Pace(10_000_000, { t }, { held += it }, {})
+        assertEquals(null, p.overdue())
+        for (n in 1..3) p.sending(1000, n)
+        assertEquals(listOf(true), held)
+        assertEquals(null, p.overdue())
+        t += 70_000_000
+        assertEquals(3, p.overdue())
+        assertEquals("not at once again", null, p.overdue())
+        t += 45_000_000
+        assertEquals(3, p.overdue())
+        p.arrived(3)
+        assertEquals(listOf(true, false), held)
+        t += 500_000_000
+        assertEquals(null, p.overdue())
+    }
+
     @Test fun rubbishIsIgnored() {
         val s = DatagramSocket(0, home)
         val r = VideoReceiver(s, { _, _ -> error("") }, { _, _ -> false }, { _, _ -> }, {})
