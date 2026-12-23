@@ -7,6 +7,7 @@
 #include <time.h>
 
 #define SPIN "/sys/module/kernel/parameters/uml_spin_us"
+#define IDLE "/sys/module/kernel/parameters/uml_idle_us"
 
 static double now_us(void)
 {
@@ -140,13 +141,26 @@ static double t_four(bool threads)
 	return 4 * one / (now_us() - four);
 }
 
-static void spin(const char *us)
+static bool now_is(const char *file, char *was, size_t room)
 {
-	int fd = open(SPIN, O_WRONLY | O_CLOEXEC);
+	int fd = open(file, O_RDONLY | O_CLOEXEC);
+	ssize_t n;
+
+	if (fd < 0)
+		return false;
+	n = read(fd, was, room - 1);
+	close(fd);
+	was[n > 0 ? n : 0] = 0;
+	return n > 0;
+}
+
+static void set(const char *file, const char *us)
+{
+	int fd = open(file, O_WRONLY | O_CLOEXEC);
 
 	if (fd >= 0) {
 		if (write(fd, us, strlen(us)) < 0)
-			perror(SPIN);
+			perror(file);
 		close(fd);
 	}
 }
@@ -174,24 +188,23 @@ static void speed(int fd)
 		{ "New picture, 4 KB", t_window },
 		{ "Program to program", t_talk }, { "Start a program", t_fork },
 	};
-	char was[16] = "20";
-	int s = open(SPIN, O_RDONLY | O_CLOEXEC);
-	bool can = s >= 0;
+	char spin[16], idle[16];
+	bool can = now_is(SPIN, spin, sizeof(spin)), rest = now_is(IDLE, idle, sizeof(idle));
 
-	if (can) {
-		ssize_t n = read(s, was, sizeof(was) - 1);
-
-		was[n > 0 ? n : 0] = 0;
-		close(s);
-	}
 	for (size_t i = 0; i < sizeof(all) / sizeof(*all); i++) {
 		double a, b;
 
-		spin("0");
+		if (can)
+			set(SPIN, "0");
+		if (rest)
+			set(IDLE, "0");
 		a = mid(all[i].f);
-		spin(was);
+		if (can)
+			set(SPIN, spin);
+		if (rest)
+			set(IDLE, idle);
 		b = mid(all[i].f);
-		say(fd, "%s\t%.1f\t%.1f\n", all[i].name, a, can ? b : a);
+		say(fd, "%s\t%.1f\t%.1f\n", all[i].name, a, can || rest ? b : a);
 	}
 	say(fd, "Four programs\t%.1f\n", t_four(false));
 	say(fd, "Four threads\t%.1f\n", t_four(true));

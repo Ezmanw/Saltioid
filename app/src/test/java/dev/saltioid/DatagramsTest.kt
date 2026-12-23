@@ -112,14 +112,17 @@ class DatagramsTest {
         val r = VideoReceiver(rx, { n, b -> assertArrayEquals(frame(n), b); got += n; true }, { _, _ -> false }, { n, p -> sender.again(n, p) }, { error("nothing is lost for good") })
         thread { runCatching { r.run() } }
         for (n in 0..4) sender.send(n, frame(n))
-        Thread.sleep(100)
+        /* A busy computer may need its time; a frame that is forgotten never comes */
+        fun all(n: Int) { val end = System.nanoTime() + 3_000_000_000; while (got.size < n && System.nanoTime() < end) Thread.sleep(5) }
+        all(5)
         assertEquals((0..4).toList(), got.toList())
         // 5 to 7 go where nobody is, but the sender has them
         val far = VideoSender(tx, InetSocketAddress(home, nowhere.localPort))
         for (n in 5..7) { far.send(n, frame(n)); sender.keep(n, frame(n)) }
         Thread.sleep(50)
+        assertEquals("nothing of them came yet", 5, got.size)
         sender.nudge(7)
-        Thread.sleep(200)
+        all(8)
         assertEquals((0..7).toList(), got.toList())
         rx.close(); tx.close(); nowhere.close()
     }
