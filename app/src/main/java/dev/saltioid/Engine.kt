@@ -46,10 +46,19 @@ sealed interface State {
     data object Off : State
     data class Installing(val id: String, val percent: Int, val text: String) : State
     data class Starting(val id: String) : State
+    data class Stopping(val id: String) : State
     /** The agent answers: people can log in. */
     data class Ready(val id: String, val sessions: List<Session>) : State
     /** [install]: the system is gone again. */
     data class Failed(val id: String, val why: String, val install: Boolean = false) : State
+}
+
+/** Which system the engine is busy with, if any: only one is at a time. */
+val State.busyWith get() = when (this) {
+    is State.Starting -> id
+    is State.Ready -> id
+    is State.Stopping -> id
+    else -> null
 }
 
 data class Session(val id: String, val name: String)
@@ -194,12 +203,13 @@ object Engine {
 
     fun install(c: Context, s: LinuxSystem, password: String, gb: Int = 0, mobileData: Boolean = false) {
         val before = state.value
+        turn.incrementAndGet()
         logs.value = emptyList()
         state.value = State.Installing(s.id, 1, "Starting")
         EngineService.start(c)
         scope.launch {
             claimDisks()
-            if (before is State.Starting || before is State.Ready) shutdown()
+            if (before.busyWith != null) endAll()
             state.value = State.Installing(s.id, 1, "Starting")
             val r = runCatching {
                 if (s.distro != ANDROID) return@runCatching runInstall(c, s, password)
@@ -262,33 +272,50 @@ object Engine {
 
     private val oneRuns = Mutex()
 
+    /** Goes up with every start and stop that is asked for: only the last one counts. */
+    private val turn = AtomicInteger()
+
+    /** The user turned it off: it does not start by itself then. */
+    @Volatile var turnedOff = false
+        private set
+
     fun boot(c: Context, id: String, mode: Mode) {
         val now = state.value
         if (now is State.Installing || (now is State.Starting && now.id == id) || (now is State.Ready && now.id == id)) return
+        val mine = turn.incrementAndGet()
+        turnedOff = false
+        startedAt = System.nanoTime()
+        doing.value = ""
+        state.value = State.Starting(id)
         scope.launch {
-            state.value = State.Starting(id)
             claimDisks()
-            // The one before takes its devices down when its kernel has ended
-            while (!oneRuns.tryLock()) {
-                shutdown()
-                delay(50)
-            }
             try {
-                run(c, id, mode)
+                // The one before takes its devices down when its kernel has ended
+                while (!oneRuns.tryLock()) {
+                    if (turn.get() != mine) return@launch
+                    shutdown()
+                    delay(50)
+                }
+                try {
+                    if (turn.get() == mine) run(c, id, mode, mine)
+                } finally {
+                    oneRuns.unlock()
+                }
             } finally {
-                oneRuns.unlock()
                 releaseDisks()
             }
         }
     }
 
-    private suspend fun run(c: Context, id: String, mode: Mode) {
+    private suspend fun run(c: Context, id: String, mode: Mode, mine: Int) {
+        fun now(s: State) { if (turn.get() == mine) state.value = s }
+        up = false
         logs.value = emptyList()
         doing.value = ""
         renderer = ""
         speed = ""
         startedAt = System.nanoTime()
-        state.value = State.Starting(id)
+        now(State.Starting(id))
         EngineService.start(c)
         val sys = App.systems.list.value.find { it.id == id }
         android = sys?.distro == ANDROID
@@ -299,19 +326,20 @@ object Engine {
         Native.microphone(Prefs.microphone)
         val err = Native.start(runDir(c).path, true, mode.w, mode.h, true)
         if (err != 0) {
-            state.value = State.Failed(id, "The devices did not start: ${Os.strerror(-err)}")
+            now(State.Failed(id, "The devices did not start: ${Os.strerror(-err)}"))
             return EngineService.stop(c)
         }
         Native.setSize(mode.w, mode.h, mode.mmW, mode.mmH)
         MirrorHost.client.value?.let(::size) // it came in the meantime
         val p = runCatching { if (android) androidKernel(c, sys!!, mode, hz) else kernel(c, id, "boot", memory(c), true) }.getOrElse {
-            state.value = State.Failed(id, "Linux did not start: ${it.message}")
+            now(State.Failed(id, "Linux did not start: ${it.message}"))
             unstick(c)
             return EngineService.stop(c)
         }
         process = p
+        if (turn.get() != mine) p.destroyForcibly() // turned off in the meantime
         val link = if (android) AndroidLink(c, sys!!) else null
-        if (link != null) link.start { if (p.isAlive) isUp(c, id, emptyList(), link) } else scope.launch { waitForAgent(c, id, p) }
+        if (link != null) link.start { if (p.isAlive && process === p) isUp(c, id, emptyList(), link) } else scope.launch { waitForAgent(c, id, p) }
         runCatching { p.inputStream.bufferedReader().forEachLine { log(it) } }
         val code = p.waitFor()
         link?.stop()
@@ -320,12 +348,14 @@ object Engine {
         if (process === p && android && code == 99) { // it wants to start again, unless it does so over and over
             val soon = System.nanoTime() - startedAt < 90_000_000_000
             restarts = if (soon) restarts + 1 else 0
-            if (restarts < 3) return run(c, id, mode)
+            if (restarts < 3 && turn.get() == mine) return run(c, id, mode, mine)
             restarts = 0
         }
         if (process === p) {
             process = null
+            if (turn.get() != mine) return
             state.value = if (code == 0) State.Off else State.Failed(id, "Linux stopped ($code)")
+            if (code == 0) turnedOff = true // from inside
             EngineService.stop(c)
         }
     }
@@ -334,6 +364,7 @@ object Engine {
 
     private fun isUp(c: Context, id: String, s: List<Session>, link: AndroidLink?) {
         Prefs.startTime(id, ((System.nanoTime() - startedAt) / 1_000_000).toInt())
+        up = true
         state.value = State.Ready(id, s)
         Bridge.start(c, link)
     }
@@ -341,7 +372,8 @@ object Engine {
     private suspend fun waitForAgent(c: Context, id: String, p: Process) {
         while (p.isAlive) {
             if (request("PING") == "OK") {
-                return isUp(c, id, sessions(), null)
+                val s = sessions()
+                return if (process === p) isUp(c, id, s, null) else Unit
             }
             delay(700)
         }
@@ -460,18 +492,45 @@ object Engine {
 
     suspend fun closeFiles() = filesLock.withLock { endLending() }
 
-    suspend fun shutdown() {
+    @Volatile private var up = false
+
+    /** What runs now ends; what [state] says about it is for the caller. */
+    private suspend fun shutdown() {
         val p = process ?: return
         process = null
         if (android) thread(isDaemon = true) { runCatching { Adb.shell("sync; reboot -p") } } // its answer never comes
-        else withTimeoutOrNull(5000) { request("POWEROFF") }
-        if (!withContext(Dispatchers.IO) { p.waitFor(25, TimeUnit.SECONDS) }) p.destroyForcibly().waitFor()
-        state.value = State.Off
+        else withTimeoutOrNull(if (up) 5000 else 1500) { request("POWEROFF") }
+        // While it starts there is nobody yet to ask, and nothing of the user's to lose
+        if (!withContext(Dispatchers.IO) { p.waitFor(if (up) 25 else 4, TimeUnit.SECONDS) }) p.destroyForcibly().waitFor()
     }
 
-    fun shutdownAsync(c: Context) = scope.launch {
-        shutdown()
-        EngineService.stop(c)
+    /** Whatever runs, is starting or waits to start: when this returns nothing does. */
+    private suspend fun endAll() {
+        while (!oneRuns.tryLock()) {
+            shutdown()
+            delay(50)
+        }
+        oneRuns.unlock()
+    }
+
+    fun stop(c: Context) {
+        val id = state.value.busyWith ?: return
+        val mine = turn.incrementAndGet()
+        turnedOff = true
+        state.value = State.Stopping(id)
+        scope.launch {
+            endAll()
+            if (turn.get() != mine) return@launch
+            state.value = State.Off
+            EngineService.stop(c)
+        }
+    }
+
+    /** For good, before its disk goes. */
+    suspend fun stopAndWait(c: Context, id: String) {
+        if (state.value.busyWith != id) return
+        stop(c)
+        awaitOff()
     }
 
     suspend fun awaitOff() = state.first { it is State.Off || it is State.Failed }

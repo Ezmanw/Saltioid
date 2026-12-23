@@ -133,7 +133,8 @@ fun Root() {
                 Engine.install(c.applicationContext, n, password)
             }
             Page.Home -> shown?.let { sys ->
-                LaunchedEffect(sys.id) { if (at == Page.Home) c.boot(sys) }
+                // When the app opens and nothing runs. Looking at another system does not start it
+                LaunchedEffect(Unit) { if (at == Page.Home && Engine.state.value is State.Off && !Engine.turnedOff) c.boot(sys) }
                 LoginScreen(sys, ready, s, { current = it }, { page = Page.Distro }, { page = Page.Mirror }, { page = Page.Settings })
             }
         }
@@ -390,24 +391,26 @@ private fun ProcessLimitHint() {
 fun startPart(seconds: Float, last: Float): Float = if (last <= 0) 0f else (seconds / last).let { if (it < 0.9f) it else 1 - 0.1f / (1 + (it - 0.9f) * 10) }
 
 @Composable
-private fun Hero(sys: LinuxSystem, state: State, ready: Boolean, retry: () -> Unit) {
+private fun Hero(sys: LinuxSystem, state: State, all: List<LinuxSystem>, start: () -> Unit, stop: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    val failed = state as? State.Failed
-    if (failed != null && failed.id == sys.id) return Problem(failed.why, retry)
-    val off = state is State.Off
+    if (state is State.Failed && state.id == sys.id) return Problem(state.why, start)
+    val mine = state.takeIf { it.busyWith == sys.id }
+    // Only one at a time: another may be in the way
+    val other = state.busyWith?.takeIf { it != sys.id }?.let { id -> all.find { it.id == id }?.name ?: "Another system" }
+    val kind = if (sys.distro == ANDROID) "Android" else "Linux"
     val doing by Engine.doing.collectAsState()
     Card(Modifier.fillMaxWidth().animateContentSize(spring(0.8f, Spring.StiffnessMediumLow)), colors = CardDefaults.cardColors(c.primaryContainer, c.onPrimaryContainer), shape = MaterialTheme.shapes.extraLarge) {
         Column(Modifier.padding(20.dp), Arrangement.spacedBy(14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Badge(sys.distro, 72.dp, busy = !ready && !off)
+                Badge(sys.distro, 72.dp, busy = mine is State.Starting || mine is State.Stopping)
                 Column(Modifier.weight(1f), Arrangement.spacedBy(6.dp)) {
                     Text(sys.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    AnimatedContent(if (off) "Off" else if (ready) "Ready" else "Starting", label = "status") {
+                    AnimatedContent(status(state, sys.id), label = "status") {
                         if (it == "Ready") Pill(it, c.primary, c.onPrimary) else Pill(it, c.surface, c.onSurface)
                     }
                 }
             }
-            if (!ready && !off) {
+            if (mine is State.Starting) {
                 val last = remember(sys.id) { runCatching { Prefs.startTime(sys.id) }.getOrDefault(0) / 1000f }
                 val sec = since(Engine.startedAt)
                 if (last > 0) {
@@ -416,13 +419,25 @@ private fun Hero(sys: LinuxSystem, state: State, ready: Boolean, retry: () -> Un
                 } else LinearProgressIndicator(Modifier.fillMaxWidth().height(10.dp))
                 val left = (last - sec).toInt()
                 Text(
-                    doing.ifEmpty { if (sys.distro == ANDROID) "Starting Android" else "Starting Linux" } + if (left > 2) " · about $left s" else if (last == 0f) " · $sec s" else "",
+                    doing.ifEmpty { "Starting $kind" } + if (left > 2) " · about $left s" else if (last == 0f) " · $sec s" else "",
                     style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (off) BigButton(if (sys.distro == ANDROID) "Start Android" else "Start Linux", retry, icon = Icons.Default.PlayArrow)
+            if (mine is State.Stopping) LinearProgressIndicator(Modifier.fillMaxWidth().height(10.dp))
+            if (mine is State.Starting || mine is State.Ready) BigButton(if (mine is State.Ready) "Shut down" else "Stop", stop, icon = Pics.Power, tonal = true)
+            if (mine == null && state !is State.Installing) {
+                if (other != null) Text("$other is running. One system runs at a time.", style = MaterialTheme.typography.bodyMedium)
+                BigButton(if (other != null) "Stop it and start this" else "Start $kind", start, icon = Icons.Default.PlayArrow)
+            }
         }
     }
+}
+
+fun status(state: State, id: String) = when (state.takeIf { it.busyWith == id }) {
+    is State.Starting -> "Starting"
+    is State.Ready -> "Ready"
+    is State.Stopping -> "Shutting down"
+    else -> "Off"
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -478,7 +493,7 @@ fun LoginScreen(
                 leadingIcon = { Badge(s.distro, 32.dp) }, shape = CircleShape,
             )
         }
-        Hero(sys, state, ready != null) { c.boot(sys) }
+        Hero(sys, state, all, { c.boot(sys) }) { Engine.stop(c.applicationContext) }
         if (sys.distro == ANDROID) AndroidPart(sys, ready != null, (state as? State.Starting)?.id == sys.id) else AnimatedVisibility(ready != null, enter = expandVertically(spring(0.8f, Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Open", style = MaterialTheme.typography.titleMedium)
@@ -502,7 +517,6 @@ fun LoginScreen(
             if (ready != null && sys.distro != ANDROID) ({ m -> AddDesktopTile(sys, sessions, m) }) else null,
             { m -> Tile("New system", Icons.Default.Add, m, onClick = onAdd) },
             { m -> Tile("Be a screen", Pics.Tablet, m, onClick = onMirror) },
-            if (ready != null) ({ m -> Tile("Shut down", Pics.Power, m) { Engine.shutdownAsync(c.applicationContext) } }) else null,
         )
         ProcessLimitHint()
         val logs by Engine.logs.collectAsState()
@@ -781,6 +795,7 @@ fun SystemsSheet(
     var renamed by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val state by Engine.state.collectAsState()
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), Arrangement.spacedBy(10.dp)) {
         for (s in all) {
             if (s.id == renamed) {
@@ -803,8 +818,11 @@ fun SystemsSheet(
                     Badge(s.distro, 48.dp)
                     Column(Modifier.weight(1f)) {
                         Text(s.name, style = MaterialTheme.typography.titleMedium)
+                        if (state.busyWith == s.id) Text(status(state, s.id), style = MaterialTheme.typography.labelLarge, color = col.primary)
                         Text(if (s.distro == ANDROID) (if (s.root) "LineageOS 24 with root" else "LineageOS 24") else if (s.name == distroName(s.distro)) s.user else "${distroName(s.distro)} · ${s.user}", style = MaterialTheme.typography.bodyMedium)
                     }
+                    if (state is State.Starting && state.busyWith == s.id || state is State.Ready && state.busyWith == s.id)
+                        IconButton({ Engine.stop(c.applicationContext) }) { Icon(Pics.Power, "Stop ${s.name}") }
                     IconButton({ openFiles(c, s.id) }, enabled = s.ready) { Icon(Pics.Folder, "Files of ${s.name}") }
                     IconButton({ name = s.name; renamed = s.id }) { Icon(Icons.Default.Edit, "Rename ${s.name}") }
                     IconButton({ doomed = s }) { Icon(Icons.Default.Delete, "Delete ${s.name}") }
@@ -822,7 +840,7 @@ fun SystemsSheet(
                     doomed = null
                     scope.launch {
                         Engine.closeFiles()
-                        if (s.id == sys.id) Engine.shutdown()
+                        Engine.stopAndWait(c.applicationContext, s.id)
                         App.systems.delete(s.id)
                         App.systems.tidyAndroid()
                     }

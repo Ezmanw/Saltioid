@@ -501,6 +501,16 @@ static void present(void *ctx, const void *pixels, uint32_t w, uint32_t h, int32
 	frame(NULL, 0, pixels, w, h, stride, fmt);
 }
 
+static bool wants_pixels(void *ctx, void *image, int index)
+{
+	bool r;
+
+	pthread_mutex_lock(&S.lock);
+	r = index < 0 || index > 3 || S.gpu[index].buf != image || !S.gpu[index].checked;
+	pthread_mutex_unlock(&S.lock);
+	return r;
+}
+
 static bool present_gpu(void *ctx, void *image, int index, const void *pixels, uint32_t w, uint32_t h, bool flip, uint32_t fmt)
 {
 	return frame(image, index, pixels, w, h, flip ? -1 : 1, fmt);
@@ -545,5 +555,5 @@ static void cursor_at(void *ctx, int32_t x, int32_t y)
 }
 
 const struct gpu_sink screen_sink = {
-	.present = present, .present_gpu = present_gpu, .log = log_line, .cursor = cursor, .cursor_at = cursor_at,
+	.present = present, .present_gpu = present_gpu, .wants_pixels = wants_pixels, .log = log_line, .cursor = cursor, .cursor_at = cursor_at,
 };

@@ -95,6 +95,38 @@ class AppTest {
         }
     }
 
+    /** Two systems: only the one that starts says so, and it can be stopped. */
+    @Test fun oneAtATime() {
+        val a = LinuxSystem("b", "Android 17", ANDROID, "", "", true)
+        val both = listOf(sys, a)
+        val shown = androidx.compose.runtime.mutableStateOf(sys)
+        ui.setContent { SaltioidTheme { LoginScreen(shown.value, both, State.Starting("b"), { id -> shown.value = both.first { it.id == id } }, {}, {}, {}, tablet = false) } }
+        ui.onNodeWithText("Starting").assertDoesNotExist()
+        ui.onNodeWithText("Android 17 is running. One system runs at a time.").assertExists()
+        ui.onNodeWithText("Stop it and start this").assertExists()
+        shot("two-other")
+        shown.value = a
+        ui.onNodeWithText("Starting").assertExists()
+        ui.onNodeWithText("Stop").assertExists().assertIsEnabled()
+        shot("two-starting")
+    }
+
+    @Test fun processorTime() {
+        assertEquals(30L, Load.ticks("12 (a) b) c) S 1 2 3 4 5 6 7 8 9 10 11 19 0 0"))
+        assertEquals(0L, Load.ticks(""))
+        val a = Load(0, 100, 50, mapOf(1 to 10L))
+        val hz = 100L
+        assertEquals("processor: 2.0 cores for the system, 0.5 for its picture; busiest thread 50 %", Load(1_000_000_000, 100 + 2 * hz, 50 + hz / 2, mapOf(1 to 10 + hz / 2, 2 to 5L)).since(a, hz))
+    }
+
+    @Test fun whatIsSaidOfWhich() {
+        assertEquals("Starting", status(State.Starting("a"), "a"))
+        assertEquals("Off", status(State.Starting("a"), "b"))
+        assertEquals("Off", status(State.Ready("a", emptyList()), "b"))
+        assertEquals("Shutting down", status(State.Stopping("a"), "a"))
+        assertEquals("Off", status(State.Failed("a", "x"), "a"))
+    }
+
     @Test fun installing() {
         ui.setContent { SaltioidTheme { InstallScreen(State.Installing("a", 42, "Setting up phosh")) } }
         ui.onNodeWithText("42%").assertIsDisplayed()

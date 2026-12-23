@@ -1,5 +1,8 @@
 package dev.saltioid
 
+import java.io.File
+import android.system.OsConstants
+import android.system.Os
 import android.app.Activity
 import android.app.Presentation
 import android.content.Context
@@ -72,6 +75,30 @@ fun Context.screenMode(): Mode {
 }
 
 /** How many pictures a second the screen Linux is on can show, as far as it is worth the power. */
+/** Processor time so far, in ticks: of the system that runs, all of whose programs are processes of this app, and of the app itself. */
+data class Load(val at: Long, val system: Long, val app: Long, val busiest: Map<Int, Long>) {
+    fun since(b: Load, hz: Long = Os.sysconf(OsConstants._SC_CLK_TCK)): String {
+        val s = (at - b.at) / 1e9f * hz
+        val one = busiest.maxOfOrNull { (id, t) -> t - (b.busiest[id] ?: t) } ?: 0
+        return "processor: %.1f cores for the system, %.1f for its picture; busiest thread %.0f %%".format((system - b.system).coerceAtLeast(0) / s, (app - b.app) / s, one * 100 / s)
+    }
+
+    companion object {
+        /** User and system time out of a stat file; the name in it may hold anything. */
+        fun ticks(stat: String) = stat.substringAfterLast(')').trim().split(' ').let { (it.getOrNull(11)?.toLongOrNull() ?: 0) + (it.getOrNull(12)?.toLongOrNull() ?: 0) }
+
+        private fun read(f: File) = runCatching { ticks(f.readText()) }.getOrDefault(0)
+
+        fun now(): Load {
+            val me = android.os.Process.myPid()
+            var system = 0L
+            File("/proc").list().orEmpty().mapNotNull { it.toIntOrNull() }.forEach { if (it != me) system += read(File("/proc/$it/stat")) }
+            val threads = File("/proc/self/task").list().orEmpty().mapNotNull { it.toIntOrNull() }.associateWith { read(File("/proc/self/task/$it/stat")) }
+            return Load(System.nanoTime(), system, read(File("/proc/self/stat")), threads)
+        }
+    }
+}
+
 fun Context.linuxHz(): Int {
     MirrorHost.client.value?.let { return atMost(MirrorHost.hz, Prefs.fps) }
     return ownHz()
@@ -222,12 +249,17 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         }
         if (Prefs.speed) lifecycleScope.launch {
             Native.speed(true)
+            var before: Load? = null
+            var busy = ""
             while (true) {
-                delay(500)
-                numbers?.text = "${Engine.renderer.ifEmpty { "?" }}\n${Engine.speed.replace("; ", "\n")}"
+                delay(1000)
+                val l = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Load.now() }
+                before?.let { busy = l.since(it) }
+                before = l
+                numbers?.text = "${Engine.renderer.ifEmpty { if (Engine.android) "Android 17" else "?" }}\n${Engine.speed.replace("; ", "\n")}\n$busy"
             }
         }
-        lifecycleScope.launch { Engine.state.collect { if (it is State.Off || it is State.Failed) finish() } }
+        lifecycleScope.launch { Engine.state.collect { if (it is State.Off || it is State.Stopping || it is State.Failed) finish() } }
     }
 
     override fun onDestroy() {
