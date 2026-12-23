@@ -424,7 +424,7 @@ private fun Hero(sys: LinuxSystem, state: State, all: List<LinuxSystem>, start: 
                 )
             }
             if (mine is State.Stopping) LinearProgressIndicator(Modifier.fillMaxWidth().height(10.dp))
-            if (mine is State.Starting || mine is State.Ready) BigButton(if (mine is State.Ready) "Shut down" else "Stop", stop, icon = Pics.Power, tonal = true)
+            if (mine is State.Starting || mine is State.Ready) BigButton(if (mine is State.Ready) "Shut down" else "Stop", stop, icon = Pics.Power, tonal = mine is State.Ready, plain = true)
             if (mine == null && state !is State.Installing) {
                 if (other != null) Text("$other is running. One system runs at a time.", style = MaterialTheme.typography.bodyMedium)
                 BigButton(if (other != null) "Stop it and start this" else "Start $kind", start, icon = Icons.Default.PlayArrow)

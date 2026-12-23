@@ -166,7 +166,7 @@ fun Badge(distro: String, size: Dp, modifier: Modifier = Modifier, busy: Boolean
 
 /** The main thing to do on a screen: impossible to miss. Its corners tighten when pressed. */
 @Composable
-fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, busy: Boolean = false, icon: ImageVector? = null, tonal: Boolean = false) {
+fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, busy: Boolean = false, icon: ImageVector? = null, tonal: Boolean = false, plain: Boolean = false) {
     val source = remember { MutableInteractionSource() }
     val down by source.collectIsPressedAsState()
     val corner by animateDpAsState(if (down) 16.dp else 32.dp, spring(0.6f, Spring.StiffnessMedium), label = "corner")
@@ -175,7 +175,7 @@ fun BigButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
     androidx.compose.material3.Button(
         { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onClick() }, modifier.fillMaxWidth().heightIn(min = 64.dp).bouncy(source, 0.98f), enabled,
         shape = RoundedCornerShape(corner), interactionSource = source,
-        colors = if (tonal) ButtonDefaults.buttonColors(c.secondaryContainer, c.onSecondaryContainer) else ButtonDefaults.buttonColors(),
+        colors = if (tonal && plain) ButtonDefaults.buttonColors(c.surface, c.onSurface) else if (tonal) ButtonDefaults.buttonColors(c.secondaryContainer, c.onSecondaryContainer) else ButtonDefaults.buttonColors(),
     ) {
         if (busy) {
             CircularProgressIndicator(Modifier.size(22.dp), LocalContentColor.current, 3.dp)
