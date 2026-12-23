@@ -188,13 +188,12 @@ class AndroidImage(private val c: Context) {
                 val r = releases.getJSONObject(i)
                 if (r.optBoolean("draft")) continue
                 val assets = r.getJSONArray("assets")
-                for (k in 0 until assets.length()) {
-                    val a = assets.getJSONObject(k)
-                    if (a.getString("name").endsWith(".ipa", true)) return Asset(
-                        "${r.getString("tag_name")}/${a.getString("name")}", a.getString("browser_download_url"), a.getLong("size"),
-                        a.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase(),
-                    )
-                }
+                val apps = (0 until assets.length()).map(assets::getJSONObject).filter { it.getString("name").endsWith(".ipa", true) }
+                val a = apps.firstOrNull { it.getString("name").contains("andarium", true) } ?: apps.firstOrNull() ?: continue
+                return Asset(
+                    "${r.getString("tag_name")}/${a.getString("name")}", a.getString("browser_download_url"), a.getLong("size"),
+                    a.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase(),
+                )
             }
             return null
         }
