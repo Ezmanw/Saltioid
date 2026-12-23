@@ -619,6 +619,17 @@ class AppTest {
         dir.deleteRecursively()
     }
 
+    @Test fun anUpdateTriesTheGpuAgain() {
+        val c = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val tries = java.io.File(c.cacheDir, "run/gpu-share.try").apply { parentFile!!.mkdirs(); writeText("xx") }
+        Engine.freshGpuTries(c)
+        assertFalse("a new version starts without the old one's failures", tries.exists())
+        tries.writeText("xx")
+        Engine.freshGpuTries(c)
+        assertTrue("but keeps its own", tries.exists())
+        tries.delete()
+    }
+
     @Test fun aTabletSaysWhatItWaitsFor() {
         val ready = State.Ready("a", emptyList())
         fun title(s: State, android: Boolean, drawn: Long?) = s.waitingFor("Debian", android, drawn).substringBefore('\n')

@@ -186,7 +186,7 @@ private fun Page(title: String, nav: @Composable () -> Unit = {}, action: @Compo
 }
 
 @Composable
-private fun Back(on: () -> Unit) = FilledTonalIconButton(on, Modifier.padding(start = 8.dp).size(48.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+private fun Back(on: () -> Unit) = FilledTonalIconButton(on, Modifier.padding(start = 8.dp, end = 12.dp).size(48.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
 
 private fun Context.copyDetails() = getSystemService(ClipboardManager::class.java)
     .setPrimaryClip(ClipData.newPlainText("Saltioid", Engine.logs.value.joinToString("\n")))
@@ -496,7 +496,7 @@ fun LoginScreen(
     }
     Page(
         if (sys.distro == ANDROID) "Android" else "Hello, ${sys.user}",
-        { FilledTonalIconButton({ sheet = true }, Modifier.padding(start = 8.dp).size(48.dp)) { Icon(Icons.Default.Add, "Systems") } },
+        { FilledTonalIconButton({ sheet = true }, Modifier.padding(start = 8.dp, end = 12.dp).size(48.dp)) { Icon(Icons.Default.Add, "Systems") } },
         { FilledTonalIconButton(onSettings, Modifier.padding(end = 8.dp).size(48.dp)) { Icon(Icons.Default.Settings, "Settings") } },
     ) {
         if (all.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {

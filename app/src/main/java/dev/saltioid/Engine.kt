@@ -150,6 +150,15 @@ object Engine {
     /** After it took the app down once it stays off; the user may ask for another try. */
     fun retryGpu(c: Context) { File(runDir(c), "gpu-share.try").delete() }
 
+    /** An update may have ended the app in the middle of a try, and a new version may do better: it gets tries of its own. */
+    internal fun freshGpuTries(c: Context) {
+        val me = c.packageManager.getPackageInfo(c.packageName, 0).lastUpdateTime.toString()
+        val f = File(runDir(c), "gpu-share.version")
+        if (f.exists() && f.readText() == me) return
+        retryGpu(c)
+        f.writeText(me)
+    }
+
     private fun runDir(c: Context) = File(c.cacheDir, "run").apply { mkdirs() }
 
     private fun kernel(c: Context, id: String, mode: String, memory: Int, display: Boolean, files: Boolean = false): Process {
@@ -362,6 +371,7 @@ object Engine {
         desktopFrom = null
         val hz = c.linuxHz()
         Native.refresh(if (android && hz < 100) 60 else hz)
+        runCatching { freshGpuTries(c) }
         Native.keepOnGpu(Prefs.keepOnGpu)
         Native.microphone(Prefs.microphone)
         val err = Native.start(runDir(c).path, true, mode.w, mode.h, true)
