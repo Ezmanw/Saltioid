@@ -78,7 +78,8 @@ fun Root() {
     var page by rememberSaveable { mutableStateOf(if (Prefs.mirrorFirst) Page.Mirror else Page.Home) }
     var distro by rememberSaveable { mutableStateOf("") }
     var desktop by rememberSaveable { mutableStateOf("") }
-    var current by rememberSaveable { mutableStateOf<String?>(null) }
+    // What runs, or else what was looked at last. Nothing starts by itself
+    var current by rememberSaveable { mutableStateOf(state.busyWith ?: Prefs.last) }
 
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) { if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS) }
@@ -133,15 +134,14 @@ fun Root() {
                 Engine.install(c.applicationContext, n, password)
             }
             Page.Home -> shown?.let { sys ->
-                // When the app opens and nothing runs. Looking at another system does not start it
-                LaunchedEffect(Unit) { if (at == Page.Home && Engine.state.value is State.Off && !Engine.turnedOff) c.boot(sys) }
-                LoginScreen(sys, ready, s, { current = it }, { page = Page.Distro }, { page = Page.Mirror }, { page = Page.Settings })
+                LoginScreen(sys, ready, s, { current = it; Prefs.last = it }, { page = Page.Distro }, { page = Page.Mirror }, { page = Page.Settings })
             }
         }
     }
 }
 
 fun Context.boot(sys: LinuxSystem) {
+    Prefs.last = sys.id
     (this as? Activity)?.androidEdges()?.let { Engine.edges = it }
     Engine.boot(applicationContext, sys.id, if (sys.distro == ANDROID) androidMode() else linuxMode())
 }
@@ -656,6 +656,11 @@ object Prefs {
     var memory: Int
         get() = p.getInt("memory", 0)
         set(v) = p.edit().putInt("memory", v).apply()
+
+    /** The system that was looked at or started last. */
+    var last: String?
+        get() = p.getString("last", null)
+        set(v) = p.edit().putString("last", v).apply()
 
     /** This device is a screen for another one: open there. */
     var mirrorFirst: Boolean

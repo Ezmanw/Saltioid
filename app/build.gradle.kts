@@ -11,8 +11,8 @@ android {
         applicationId = "dev.saltioid"
         minSdk = 31
         targetSdk = 36
-        versionCode = 26
-        versionName = "2.0.4"
+        versionCode = 27
+        versionName = "2.0.5"
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
@@ -32,6 +32,17 @@ android {
         keepDebugSymbols += "**/*.so" // and must not be touched by strip
     }
     testOptions.unitTests.isIncludeAndroidResources = true
+    // The devices for EngineTest, where there is a C compiler
+    testOptions.unitTests.all { t ->
+        val out = layout.buildDirectory.dir("devices").get().asFile
+        val src = rootDir.resolve("test/devices.c")
+        t.systemProperty("java.library.path", out.path)
+        t.doFirst {
+            out.mkdirs()
+            val jdk = System.getProperty("java.home")
+            runCatching { ProcessBuilder("cc", "-shared", "-fPIC", "-w", "-I$jdk/include", "-I$jdk/include/linux", "-o", "$out/libsaltioid.so", src.path).inheritIO().start().waitFor() }
+        }
+    }
 }
 
 kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }

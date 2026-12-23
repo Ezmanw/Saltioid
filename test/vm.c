@@ -24,6 +24,7 @@
 #include <net/route.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -36,6 +37,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -371,6 +373,63 @@ static void android_filter(void)
 		perror("[dev] seccomp");
 }
 
+static pthread_t gpu_thread;
+
+static void devices(void)
+{
+	static bool before;
+
+	if (before) {
+		pthread_join(gpu_thread, NULL);
+		close(gpu_fd);
+	}
+	before = true;
+	gpu_fd = gpu_listen("/tmp/gpu");
+	pthread_create(&gpu_thread, NULL, gpu, NULL);
+	if (gpu_fd < 0 || input_start(INPUT_TOUCH, "/tmp/touch", say) || input_start(INPUT_KEYBOARD, "/tmp/kbd", say) ||
+	    input_start(INPUT_MOUSE, "/tmp/mouse", say) ||
+	    input_start(INPUT_POINTER, "/tmp/pointer", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say) || snd_start("/tmp/snd", say, playing, heard, listening))
+		say("a device did not start");
+}
+
+/* As Engine.unstick() */
+static void unstick(void)
+{
+	static const char *all[] = { "gpu", "touch", "kbd", "mouse", "pointer", "vsock", "net", "snd" };
+
+	for (int i = 0; i < 8; i++) {
+		struct sockaddr_un a = { .sun_family = AF_UNIX };
+		int s = socket(AF_UNIX, SOCK_STREAM, 0);
+
+		snprintf(a.sun_path, sizeof(a.sun_path), "/tmp/%s", all[i]);
+		connect(s, (struct sockaddr *)&a, sizeof(a));
+		close(s);
+	}
+}
+
+static pid_t launch(char **argv, char *stub, int *in)
+{
+	pid_t pid;
+
+	if (pipe(in))
+		return -1;
+	argv[2] = stub;
+	pid = fork();
+	if (!pid) {
+		char *env[] = { "TMPDIR=/tmp", "HOME=/tmp", NULL };
+
+		dup2(in[0], 0);
+		for (int fd = 3; fd < 100; fd++)
+			close(fd);
+		if (setgid(10000) || setuid(10000))
+			_exit(1);
+		android_filter();
+		execve(argv[0], argv, env);
+		_exit(127);
+	}
+	return pid;
+}
+
 int main(void)
 {
 	static char cmd[4096], l[1200];
@@ -380,7 +439,6 @@ int main(void)
 		"virtio_uml.device=/tmp/mouse:18", "virtio_uml.device=/tmp/pointer:18", "virtio_uml.device=/tmp/vsock:19",
 		"virtio_uml.device=/tmp/net:1", "virtio_uml.device=/tmp/snd:25", "net.ifnames=0" }, *a;
 	int n = 0, in[2], fd, st;
-	pthread_t t;
 	pid_t pid;
 
 	mount("proc", "/proc", "proc", 0, 0);
@@ -412,27 +470,31 @@ int main(void)
 		argv[n++] = a;
 
 	umask(0);
-	gpu_fd = gpu_listen("/tmp/gpu");
-	pthread_create(&t, NULL, gpu, NULL);
-	if (gpu_fd < 0 || input_start(INPUT_TOUCH, "/tmp/touch", say) || input_start(INPUT_KEYBOARD, "/tmp/kbd", say) ||
-	    input_start(INPUT_MOUSE, "/tmp/mouse", say) ||
-	    input_start(INPUT_POINTER, "/tmp/pointer", say) || vsock_start("/tmp/vsock", say) || net_start("/tmp/net", say) || snd_start("/tmp/snd", say, playing, heard, listening))
-		say("a device did not start");
-	if (pipe(in))
-		return 1;
-	pid = fork();
-	if (!pid) {
-		char *env[] = { "TMPDIR=/tmp", "HOME=/tmp", NULL };
+	/* first=<seconds>: another system before, cut off after that time as the app does it */
+	for (int i = 0; i < n; i++)
+		if (sscanf(argv[i], "first=%d", &fd) == 1) {
+			char *one[64];
+			int k = 0, secs = fd;
 
-		dup2(in[0], 0);
-		for (fd = 3; fd < 100; fd++)
-			close(fd);
-		if (setgid(10000) || setuid(10000))
-			_exit(1);
-		android_filter();
-		execve("/linux", argv, env);
-		_exit(127);
-	}
+			memmove(argv + i, argv + i + 1, (--n - i + 1) * sizeof(*argv));
+			for (; argv[k] && strncmp(argv[k], "saltioid.", 9); k++)
+				one[k] = !strncmp(argv[k], "initrd=", 7) ? "initrd=/first.img" : argv[k];
+			one[k++] = "rdinit=/init";
+			one[k] = NULL;
+			one[0] = "/first";
+			devices();
+			pid = launch(one, "stub_exe=/firststub", in);
+			sleep(secs);
+			say("the first system is cut off");
+			kill(pid, SIGKILL);
+			waitpid(pid, &st, 0);
+			close(in[0]);
+			close(in[1]);
+			unstick();
+			say("the second system starts");
+		}
+	devices();
+	pid = launch(argv, "stub_exe=/stub", in);
 	for (;;) {
 		struct pollfd p = { 0, POLLIN, 0 };
 		int x, y, b;

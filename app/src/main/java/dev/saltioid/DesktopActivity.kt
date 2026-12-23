@@ -108,7 +108,7 @@ fun Context.linuxHz(): Int {
 fun Context.ownHz(): Int {
     val d = Outside.find(this)?.takeIf { Outside.wanted.value ?: Outside.isMonitor(it) }
         ?: getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY) ?: return 60
-    val hz = atMost(d.supportedModes.maxOf { it.refreshRate }.roundToInt(), Prefs.fps)
+    val hz = atMost(d.supportedModes.maxOfOrNull { it.refreshRate }?.roundToInt() ?: 60, Prefs.fps)
     return if (Engine.android) minOf(hz, 120) else hz // that image knows no more
 }
 
