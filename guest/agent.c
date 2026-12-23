@@ -59,6 +59,8 @@ static void say(int fd, const char *fmt, ...)
 		return;
 }
 
+#include "speed.h"
+
 /* Run a program and wait; its first output line goes to out. */
 static int run(char *const argv[], char *out, size_t max)
 {
@@ -428,6 +430,8 @@ static void control(int fd)
 	} else if (!strcmp(l[0], "ADDING")) {
 		run((char *[]){ "cat", "/run/saltioid/adding", NULL }, st, sizeof(st));
 		say(fd, "%s\n", st);
+	} else if (!strcmp(l[0], "SPEED")) {
+		speed(fd);
 	} else if (!strcmp(l[0], "BATTERY")) {
 		battery("battery_capacity", l[1]);
 		battery("battery_status", l[2]);

@@ -243,6 +243,17 @@ class AppTest {
         assertEquals("all, also on another phone", 0, Prefs.cores)
     }
 
+    @Test fun speedTest() {
+        val said = "Ask the kernel\t24.1\t3.0\nNew memory, 4 KB\t40.0\t18.2\nFour programs\t3.9\nFour threads\t0.8"
+        assertEquals(4, speedRows(said).size)
+        assertTrue(speedRows("ERR What?").isEmpty())
+        ui.setContent { SaltioidTheme { SpeedTest(true) { said } } }
+        ui.onNodeWithText("Test the speed").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("24.1").assertExists()
+        ui.onNodeWithText("0.8").assertExists()
+    }
+
     @Test fun settings() {
         var on = false
         ui.setContent { SaltioidTheme { SettingsScreen(false, { on = it }) {} } }

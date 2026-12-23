@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 alpine=${ALPINE:-v3.23}
 m=https://dl-cdn.alpinelinux.org/alpine
 rm -rf out/root && mkdir -p out/root/saltioid out/apk
-aarch64-linux-gnu-gcc -static -O2 -Wall -Wno-format-truncation -o out/agent agent.c
+aarch64-linux-gnu-gcc -static -O2 -Wall -Wno-format-truncation -o out/agent agent.c -lpthread
 aarch64-linux-gnu-strip out/agent
 if [ ! -x out/apk/sbin/apk.static ]; then
 	p=$(curl -fsSL $m/$alpine/main/x86_64/ | grep -o 'apk-tools-static-[^"]*\.apk' | head -n 1)

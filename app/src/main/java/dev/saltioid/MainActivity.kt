@@ -720,6 +720,51 @@ private fun Amount(name: String, now: String, about: String, icon: androidx.comp
         Text(about, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
+/** The agent's answer to SPEED: a name and one or two numbers per line. */
+fun speedRows(answer: String): List<List<String>> = answer.lines().map { it.split('\t') }.filter { it.size in 2..3 }
+
+@Composable
+fun SpeedTest(running: Boolean = Engine.running && !Engine.android, test: suspend () -> String? = { Engine.request("SPEED") }) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var rows by remember { mutableStateOf<List<List<String>>?>(null) }
+    Action(
+        "Test the speed", when {
+            busy -> "Testing, up to a minute…"
+            !running -> "Start a Linux system first, not Android"
+            else -> "How long Linux takes for the things programs do all the time"
+        }, Pics.Bolt,
+    ) {
+        if (running && !busy) scope.launch {
+            busy = true
+            rows = speedRows(test().orEmpty())
+            busy = false
+            Engine.log("Speed: ${rows.orEmpty().joinToString("; ") { it.joinToString(" ") }}")
+        }
+    }
+    val r = rows ?: return
+    AlertDialog(
+        { rows = null }, icon = { Icon(Pics.Bolt, null) }, title = { Text("Speed") }, confirmButton = { TextButton({ rows = null }) { Text("Close") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                if (r.isEmpty()) Text("Linux did not answer.")
+                val (times, gains) = r.partition { it.size == 3 }
+                if (times.isNotEmpty()) SpeedRow("Millionths of a second", "before", "now")
+                for (t in times) SpeedRow(t[0], t[1], t[2])
+                if (gains.isNotEmpty()) SpeedRow("Work done by four at once", "", "× one")
+                for (g in gains) SpeedRow(g[0], "", g[1])
+            }
+        },
+    )
+}
+
+@Composable
+private fun SpeedRow(name: String, a: String, b: String) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+    Text(name, Modifier.weight(1f))
+    Text(a, Modifier.width(64.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+    Text(b, Modifier.width(64.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+}
+
 @Composable
 fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { Prefs.tablet = it }, onBack: () -> Unit) {
     var tablet by remember { mutableStateOf(initial) }
@@ -783,6 +828,7 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
             }
             var speed by remember { mutableStateOf(Prefs.speed) }
             Toggle("Show speed", "Small numbers on top of the desktop. If something lags, a screenshot of them says why.", Pics.Bolt, speed) { speed = it; Prefs.speed = it }
+            SpeedTest()
             Action("Copy details", "What Linux and Saltioid said since the last start", Pics.Copy) { c.copyDetails() }
             val version = remember { runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() }
             Line("Saltioid ${version.orEmpty()}", "Runs on Chlorioid", Icons.Default.Info)
