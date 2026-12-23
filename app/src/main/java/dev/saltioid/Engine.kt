@@ -48,7 +48,8 @@ sealed interface State {
     data class Starting(val id: String) : State
     /** The agent answers: people can log in. */
     data class Ready(val id: String, val sessions: List<Session>) : State
-    data class Failed(val id: String, val why: String) : State
+    /** [install]: the system is gone again. */
+    data class Failed(val id: String, val why: String, val install: Boolean = false) : State
 }
 
 data class Session(val id: String, val name: String)
@@ -208,13 +209,14 @@ object Engine {
             process = null
             unstick(c)
             releaseDisks()
-            val why = r.exceptionOrNull()?.let { it.message ?: "$it" } ?: r.getOrNull()
+            r.exceptionOrNull()?.let { log("install: ${it.stackTraceToString()}") }
+            val why = r.exceptionOrNull()?.let { if (it is java.io.FileNotFoundException) "Missing: ${it.message}" else it.message ?: "$it" } ?: r.getOrNull()
             if (why == null) {
                 App.systems.markReady(s.id)
                 state.value = State.Off
             } else {
                 App.systems.delete(s.id)
-                state.value = State.Failed(s.id, why)
+                state.value = State.Failed(s.id, why, true)
             }
             EngineService.stop(c)
         }

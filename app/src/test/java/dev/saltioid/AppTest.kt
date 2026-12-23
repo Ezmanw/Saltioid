@@ -75,6 +75,26 @@ class AppTest {
         assertEquals(32, done?.third)
     }
 
+    /** With another system there, it used to start that one and forget why. */
+    @Test fun aFailedInstallSaysWhy() {
+        val x = App()
+        android.content.ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", android.content.Context::class.java).apply { isAccessible = true }.invoke(x, ui.activity.applicationContext)
+        App.app = x
+        App.systems = Systems(ui.activity.applicationContext)
+        val d = App.systems.create(DISTROS[0], "phosh", "ethan", 1)
+        App.systems.markReady(d.id)
+        Engine.state.value = State.Failed("gone", "Missing: metadata", true)
+        try {
+            ui.setContent { SaltioidTheme { Root() } }
+            shot("install-failed")
+            ui.onNodeWithText("Missing: metadata").assertIsDisplayed()
+            assertTrue(Engine.state.value is State.Failed) // Debian was not started over it
+        } finally {
+            Engine.state.value = State.Off
+            App.systems.delete(d.id)
+        }
+    }
+
     @Test fun installing() {
         ui.setContent { SaltioidTheme { InstallScreen(State.Installing("a", 42, "Setting up phosh")) } }
         ui.onNodeWithText("42%").assertIsDisplayed()

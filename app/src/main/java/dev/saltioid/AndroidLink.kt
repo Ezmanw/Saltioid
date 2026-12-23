@@ -17,12 +17,16 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.view.OrientationEventListener
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
@@ -303,15 +307,57 @@ class AndroidLink(private val c: Context, private val s: LinuxSystem) {
             } catch (e: IOException) { e.message ?: "$e" } finally { f.delete() }
         }
 
-        /** LineageOS comes without a store. */
-        fun installStore(c: Context): String? {
-            val f = File.createTempFile("store", null, c.cacheDir)
+        private fun open(url: String): InputStream {
+            val h = (URL(url).openConnection() as HttpURLConnection).apply { connectTimeout = 20_000; readTimeout = 60_000 }
+            if (h.responseCode != 200) throw IOException("${h.url.host} answers ${h.responseCode}")
+            return h.inputStream
+        }
+
+        /** An app from the internet, into the guest. [sha256] null: nobody says what it has to be. */
+        private fun fetch(c: Context, url: String, sha256: String?): String? {
+            val f = File.createTempFile("app", null, c.cacheDir)
             return try {
-                val h = (URL("https://f-droid.org/F-Droid.apk").openConnection() as HttpURLConnection).apply { connectTimeout = 20_000; readTimeout = 60_000 }
-                if (h.responseCode != 200) return "f-droid.org answers ${h.responseCode}"
-                h.inputStream.use { i -> f.outputStream().use { i.copyTo(it) } }
-                install(f, "F-Droid.apk")
+                val m = MessageDigest.getInstance("SHA-256")
+                DigestInputStream(open(url), m).use { i -> f.outputStream().use { i.copyTo(it) } }
+                if (sha256 != null && m.digest().joinToString("") { "%02x".format(it) } != sha256) return "The download's checksum is wrong"
+                install(f, "app.apk")
             } catch (e: IOException) { e.message ?: "$e" } finally { f.delete() }
+        }
+
+        /** LineageOS comes without a store. */
+        fun installStore(c: Context): String? = fetch(c, "https://f-droid.org/F-Droid.apk", null)
+
+        /** What is in Google Play, without an account of Google's. */
+        fun installAurora(c: Context): String? = try {
+            val v = JSONObject(open("https://f-droid.org/api/v1/packages/com.aurora.store").use { it.readBytes().decodeToString() }).getLong("suggestedVersionCode")
+            fetch(c, "https://f-droid.org/repo/com.aurora.store_$v.apk", null)
+        } catch (e: IOException) { e.message ?: "$e" } catch (e: JSONException) { "f-droid.org does not say which version" }
+
+        private const val MICROG = "https://microg.org/fdroid/repo"
+
+        /**
+         * microG in the place of Google's services, which may not be passed on. This
+         * LineageOS lets it, and nothing else, appear to apps as Google's.
+         */
+        fun installGoogle(c: Context): String? = try {
+            val index = JSONObject(open("$MICROG/index-v1.json").use { it.readBytes().decodeToString() })
+            listOf("com.google.android.gms", "com.android.vending").firstNotNullOfOrNull { p ->
+                val (name, sum) = newestOf(index, p) ?: return "microg.org has no $p"
+                fetch(c, "$MICROG/$name", sum)
+            }.also {
+                // Messages to apps come through it: it has to stay awake
+                if (it == null) Adb.shell("cmd deviceidle whitelist +com.google.android.gms")
+            }
+        } catch (e: IOException) { e.message ?: "$e" } catch (e: JSONException) { "microg.org's list has changed" }
+
+        /** Of an F-Droid repository's index: the file of a package's newest version and its SHA-256. */
+        fun newestOf(index: JSONObject, name: String): Pair<String, String>? {
+            val all = index.getJSONObject("packages").optJSONArray(name) ?: return null
+            val v = (0 until all.length()).map(all::getJSONObject).filter { v ->
+                v.optJSONArray("nativecode")?.let { n -> (0 until n.length()).any { n.getString(it) == "arm64-v8a" } } != false &&
+                    v.optString("hashType") == "sha256" && Regex("[\\w.-]+\\.apk").matches(v.getString("apkName"))
+            }.maxByOrNull { it.getLong("versionCode") } ?: return null
+            return v.getString("apkName") to v.getString("hash").lowercase()
         }
     }
 }

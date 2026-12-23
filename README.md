@@ -28,7 +28,7 @@ Encrypted H.265 or H.264 over Wi-Fi. The code is only needed once. Use the same 
 
 ## Android in Android
 
-*New, experimental.* LineageOS 24 (Android 17) from [Kernarium's](https://github.com/imxieyi/Kernarium) Andarium project, downloaded from there (about 660 MB). It has apps and accounts of its own, optional root, and installs APKs and F-Droid from the app. Battery, clipboard, sensors, vibration, the hinge and files are passed on. No Google Play and no 32-bit apps. The code comes from Sodioid. The kernel's own tests pass in an emulator; the whole image has not been tried there.
+*New, experimental.* LineageOS 24 (Android 17) from [Kernarium's](https://github.com/imxieyi/Kernarium) Andarium project, downloaded from there (about 660 MB). It has apps and accounts of its own, optional root, and installs APKs and F-Droid from the app. Battery, clipboard, sensors, vibration, the hinge and files are passed on. Google services can be added as [microG](https://microg.org), apps from Google Play through Aurora Store. No 32-bit apps. The code comes from Sodioid. The kernel's own tests pass in an emulator; the whole image has not been tried there.
 
 ## Install
 

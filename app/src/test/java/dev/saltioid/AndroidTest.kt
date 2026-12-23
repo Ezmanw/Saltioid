@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -179,5 +180,29 @@ class AndroidTest {
         assertEquals(2560, Engine.androidMemory(0, 5000))
         assertEquals(8192, Engine.androidMemory(8, 16000))
         assertEquals(2560, Engine.androidMemory(2, 16000))
+    }
+
+    @Test fun microgsNewestFile() {
+        val x = JSONObject("""{"packages":{"a.b":[
+            {"versionCode":3,"apkName":"a.b-3.apk","hash":"AB","hashType":"sha256","nativecode":["x86"]},
+            {"versionCode":1,"apkName":"a.b-1.apk","hash":"01","hashType":"sha256"},
+            {"versionCode":2,"apkName":"a.b-2.apk","hash":"CD","hashType":"sha256","nativecode":["x86","arm64-v8a"]},
+            {"versionCode":4,"apkName":"../evil.apk","hash":"EF","hashType":"sha256"}]}}""")
+        assertEquals("a.b-2.apk" to "cd", AndroidLink.newestOf(x, "a.b"))
+        assertNull(AndroidLink.newestOf(x, "c.d"))
+        System.getenv("MICROG_INDEX")?.let { f ->
+            val real = JSONObject(java.io.File(f).readText())
+            assertEquals("com.google.android.gms-252432038.apk", AndroidLink.newestOf(real, "com.google.android.gms")!!.first)
+            assertEquals("com.android.vending-85222538.apk", AndroidLink.newestOf(real, "com.android.vending")!!.first)
+        }
+    }
+
+    /** The build tools unpack what ends in .gz and rename it: the app would not find it. */
+    @Test fun assetsKeepTheirNames() {
+        val main = java.io.File("src/main")
+        java.io.File(main, "assets").walk().filter { it.isFile }.forEach { assertFalse(it.name, it.name.endsWith(".gz")) }
+        java.io.File(main, "java").walk().filter { it.extension == "kt" }.forEach { f ->
+            Regex("""assets\.open\("([^"$]+)"\)""").findAll(f.readText()).forEach { assertTrue(it.value, java.io.File(main, "assets/${it.groupValues[1]}").exists()) }
+        }
     }
 }

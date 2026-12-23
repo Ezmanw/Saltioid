@@ -54,7 +54,8 @@ class AndroidImage(private val c: Context) {
         }
         step(96, "Making its disk")
         val layout = runCatching { find(JSONObject(File(dir, "guest/partition-layout.json").readText()), "data_disk") }.getOrNull() ?: JSONObject(DATA_DISK)
-        dataDisk(data, gb.toLong() shl 30, layout, c.assets.open("metadata.ext4.gz"))
+        // Not .gz: the build tools unpack such a file and take the ending off
+        dataDisk(data, gb.toLong() shl 30, layout, c.assets.open("metadata.ext4.gzip"))
     }
 
     fun delete() { dir.deleteRecursively() }

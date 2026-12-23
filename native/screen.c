@@ -61,7 +61,7 @@ static struct {
 	PFNEGLCREATEIMAGEKHRPROC image_new;
 	PFNEGLDESTROYIMAGEKHRPROC image_free;
 	PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_tex;
-	GLint u_rect, u_flip, u_bgr;
+	GLint u_rect, u_flip, u_bgr, u_solid;
 	uint32_t tw, th;		/* the frame's size */
 	uint32_t uw, uh;		/* tex's */
 	bool flip, bgr, have, cur_on;
@@ -74,8 +74,8 @@ static const char vs[] = "#version 300 es\n"
 	" t = vec2(p.x, mix(p.y, 1.0 - p.y, flip));\n"
 	" gl_Position = vec4((rect.xy + p * rect.zw) * vec2(2, -2) + vec2(-1, 1), 0, 1); }";
 static const char fs[] = "#version 300 es\n"
-	"precision mediump float; uniform sampler2D s; uniform float bgr; in vec2 t; out vec4 c;\n"
-	"void main() { vec4 v = texture(s, t); c = bgr > 0.5 ? v.bgra : v; }";
+	"precision mediump float; uniform sampler2D s; uniform float bgr, solid; in vec2 t; out vec4 c;\n"
+	"void main() { vec4 v = texture(s, t); c = bgr > 0.5 ? v.bgra : v; c.a = max(c.a, solid); }";
 
 static GLuint shader(GLenum type, const char *src)
 {
@@ -140,6 +140,7 @@ static bool gl_start(void)
 	S.u_rect = glGetUniformLocation(S.prog, "rect");
 	S.u_flip = glGetUniformLocation(S.prog, "flip");
 	S.u_bgr = glGetUniformLocation(S.prog, "bgr");
+	S.u_solid = glGetUniformLocation(S.prog, "solid");
 	S.tex = texture();
 	S.cur_tex = texture();
 	glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -307,6 +308,8 @@ static void draw(int i, bool pointer, int32_t cx, int32_t cy, uint32_t cw, uint3
 	glUniform4f(S.u_rect, 0, 0, 1, 1);
 	glUniform1f(S.u_flip, S.flip);
 	glUniform1f(S.u_bgr, S.bgr);
+	/* Whatever Linux left in the unused byte of a pixel: a screen is not see-through */
+	glUniform1f(S.u_solid, 1);
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 	if (S.cur_on && pointer) {
 		glEnable(GL_BLEND);
@@ -314,6 +317,7 @@ static void draw(int i, bool pointer, int32_t cx, int32_t cy, uint32_t cw, uint3
 		glUniform4f(S.u_rect, (float)cx / S.tw, (float)cy / S.th, (float)cw / S.tw, (float)ch / S.th);
 		glUniform1f(S.u_flip, 0);
 		glUniform1f(S.u_bgr, 1);
+		glUniform1f(S.u_solid, 0);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 	}
 	if (i == SCREEN_ENCODER && S.stamp) {

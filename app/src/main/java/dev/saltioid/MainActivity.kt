@@ -83,8 +83,12 @@ fun Root() {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(Unit) { if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS) }
 
+    // Of an installation that failed there is nothing left but the reason. It stays until it has been read
+    val lost = (state as? State.Failed)?.takeIf { it.install }
+    var seen by remember { mutableStateOf<State?>(null) }
     val first = ready.isEmpty()
-    BackHandler(page != Page.Home) {
+    BackHandler(page != Page.Home || (!first && lost != null && lost !== seen)) {
+        seen = lost
         page = when (page) {
             Page.Desktop, Page.Android -> if (first) Page.Home else Page.Distro
             Page.Account -> Page.Desktop
@@ -100,7 +104,7 @@ fun Root() {
 
     val at = when {
         s is State.Installing -> Page.Install
-        page == Page.Home && first -> Page.Distro
+        page == Page.Home && (first || (lost != null && lost !== seen)) -> Page.Distro
         else -> page
     }
     AnimatedContent(at, label = "page", transitionSpec = {
@@ -112,7 +116,7 @@ fun Root() {
             Page.Install -> InstallScreen(installing, if (list.find { it.id == installing.id }?.distro == ANDROID) ANDROID_STAGES else STAGES)
             Page.Mirror -> MirrorScreen { page = Page.Home }
             Page.Settings -> SettingsScreen { page = Page.Home }
-            Page.Distro -> WelcomeScreen(first, (s as? State.Failed)?.why, { page = Page.Home }, { page = Page.Mirror }) { distro = it.id; page = if (it.id == ANDROID) Page.Android else Page.Desktop }
+            Page.Distro -> WelcomeScreen(first, (s as? State.Failed)?.why, { seen = lost; page = Page.Home }, { page = Page.Mirror }) { distro = it.id; page = if (it.id == ANDROID) Page.Android else Page.Desktop }
             Page.Desktop -> DISTROS.find { it.id == distro }?.let { d ->
                 DesktopScreen(d, { page = if (first) Page.Home else Page.Distro }) { desktop = it.id; page = Page.Account }
             }
@@ -279,7 +283,7 @@ fun AndroidScreen(onBack: () -> Unit, onDone: (Int, Boolean, Boolean) -> Unit) {
     val here = image?.installed == true
     Page("Android 17", { Back(onBack) }, { Badge(ANDROID, 44.dp, Modifier.padding(end = 12.dp)) }, bottom = {
         BigButton("Install", { onDone(gb, root, mobile) }, icon = Icons.Default.Check)
-        Centered(if (here) "Nothing to download: another Android has it already." else "Downloads about 660 MB once.")
+        Centered(if (here) "Nothing to download: it is on this device already." else "Downloads about 660 MB once.")
     }) {
         Text("LineageOS 24, a whole Android of its own: other apps, other accounts, other settings. Nothing in it can see this device's.", Modifier.appear(0))
         Text("Room for it, at most", Modifier.padding(top = 8.dp).appear(1), style = MaterialTheme.typography.titleMedium)
@@ -292,7 +296,7 @@ fun AndroidScreen(onBack: () -> Unit, onDone: (Int, Boolean, Boolean) -> Unit) {
             Toggle("Root", "With Magisk. Only inside this Android, never on your device.", Icons.Default.Lock, root) { root = it }
             if (!here) Toggle("Download on mobile data", "Otherwise only on Wi-Fi", Icons.Default.Warning, mobile) { mobile = it }
         }
-        Text("The image comes from Kernarium's Andarium project on GitHub. Apps that need Google Play do not run, nor do 32-bit ones.", Modifier.appear(3), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("The image comes from Kernarium's Andarium project on GitHub. Google services can be added once it runs, in the form of microG. 32-bit apps do not run.", Modifier.appear(3), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -534,6 +538,8 @@ private fun AndroidPart(sys: LinuxSystem, ready: Boolean, starting: Boolean) {
             Tiles(
                 { m -> Tile("Install an app", Icons.Default.Add, m, busy == null) { pick.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream", "application/zip", "application/*")) } },
                 { m -> Tile("Get F-Droid", Icons.Default.ShoppingCart, m, busy == null) { work("Getting F-Droid, a store of free apps", "F-Droid is installed") { AndroidLink.installStore(c.applicationContext) } } },
+                { m -> Tile("Google services", Icons.Default.AccountCircle, m, busy == null) { work("Getting microG, 110 MB. It takes the place of Google Play services", "Installed. Open microG Settings in Android to log in to Google") { AndroidLink.installGoogle(c.applicationContext) } } },
+                { m -> Tile("Google Play apps", Icons.Default.PlayArrow, m, busy == null) { work("Getting Aurora Store, which has the apps from Google Play", "Aurora Store is installed") { AndroidLink.installAurora(c.applicationContext) } } },
                 { m -> Tile("Speed up apps", Pics.Bolt, m, busy == null) {
                     work("Compiling the apps for this processor. It takes some minutes", "The apps are compiled") {
                         runCatching { Adb.shell("cmd package compile -m speed-profile -a; cmd package compile -m speed com.android.systemui") }.exceptionOrNull()?.message
