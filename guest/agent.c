@@ -502,6 +502,23 @@ static void control(int fd)
 		say(fd, "%s\n", st);
 	} else if (!strcmp(l[0], "SPEED")) {
 		speed(fd);
+	} else if (!strcmp(l[0], "GPUTEST")) {	/* as gpu_check says it; nobody's files are at risk */
+		if (access("/dev/kgsl-3d0", F_OK)) {
+			say(fd, "no\tLinux has the GPU\tTurn on direct access and start Linux again\n");
+			return;
+		}
+		pid_t pid = fork();
+
+		if (!pid) {
+			dup2(fd, 1);
+			dup2(fd, 2);
+			execl("/usr/lib/saltioid/gpu/vk_check", "vk_check", "/usr/lib/saltioid/gpu/libvulkan_freedreno.so", NULL);
+			dprintf(1, "no\tThe test\t%s\n", strerror(errno));
+			_exit(0);
+		}
+		waitpid(pid, &i, 0);
+		if (WIFSIGNALED(i))
+			say(fd, "no\tThe test\t%s\n", WTERMSIG(i) == SIGALRM ? "took too long" : strsignal(WTERMSIG(i)));
 	} else if (!strcmp(l[0], "BATTERY")) {
 		battery("battery_capacity", l[1]);
 		battery("battery_status", l[2]);

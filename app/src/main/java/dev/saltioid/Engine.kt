@@ -174,6 +174,7 @@ object Engine {
         )
         if (!files) args += "virtio_uml.device=$run/net:1"
         if (files) args += "virtio_uml.device=$run/vsock:19"
+        if (display && Prefs.directGpu) args += "kgsl=on"
         if (display) {
             args += "virtio_uml.device=$run/gpu:16"
             args += "virtio_gpu.panel=1" // built in, or Phosh ignores the camera cutout

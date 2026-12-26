@@ -698,6 +698,11 @@ object Prefs {
         get() = p.getBoolean("keepOnGpu", true)
         set(v) = p.edit().putBoolean("keepOnGpu", v).apply()
 
+    /** Linux has the GPU itself, see [GpuCheck]. */
+    var directGpu: Boolean
+        get() = p.getBoolean("directGpu", false)
+        set(v) = p.edit().putBoolean("directGpu", v).apply()
+
     /** Processor cores for Linux, 0: all. */
     var cores: Int
         get() = p.getInt("cores", 0)
@@ -798,7 +803,15 @@ private suspend fun runGpuCheck(c: Context): String = withContext(Dispatchers.IO
     }.getOrElse { "no\tThe check\t${it.message}" }
 }
 
-/** What it takes to give Linux the GPU without anything in between; nothing uses it yet. */
+/** The phone's part, and then, when a Linux runs that may have the GPU, whether it can really draw with it. */
+private suspend fun checkGpu(c: Context): String {
+    val phone = runGpuCheck(c)
+    if (!Prefs.directGpu || !Engine.running || Engine.android) return phone
+    val linux = Engine.request("GPUTEST") ?: "no\tLinux\tdoes not answer"
+    return phone + "\n" + linux.lines().joinToString("\n") { if (it.startsWith("ok\t") || it.startsWith("no\t")) it.replaceFirst("\t", "\tIn Linux: ") else it }
+}
+
+/** What it takes to give Linux the GPU without anything in between. */
 @Composable
 fun GpuCheck(test: (suspend () -> String)? = null) {
     val c = LocalContext.current
@@ -808,7 +821,7 @@ fun GpuCheck(test: (suspend () -> String)? = null) {
     Action("Check direct GPU access", if (busy) "Checking…" else "Whether Linux could use this device's GPU directly, which would be faster. Changes nothing.", Pics.Bolt) {
         if (!busy) scope.launch {
             busy = true
-            val said = test?.invoke() ?: runGpuCheck(c)
+            val said = test?.invoke() ?: checkGpu(c)
             said.lines().filter { it.isNotBlank() }.forEach { Engine.log("direct GPU: ${it.replace('\t', ' ')}") }
             steps = gpuSteps(said)
             busy = false
@@ -884,6 +897,10 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
                 Prefs.keepOnGpu = it
                 if (it) Engine.retryGpu(c)
             }
+            var direct by remember { mutableStateOf(Prefs.directGpu) }
+            if (remember { java.io.File("/dev/kgsl-3d0").exists() }) Toggle(
+                "Direct GPU access (experimental)", "Linux may use the GPU itself. From its next start. So far only the check under Help does, so nothing is faster yet.", Pics.Bolt, direct,
+            ) { direct = it; Prefs.directGpu = it }
         }
         Section("Shared with this device", 2) {
             var clip by remember { mutableStateOf(Prefs.clipboard) }

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds out/initramfs.img: Alpine's tools, Saltioid's scripts and the agent.
-# Needs aarch64-linux-gnu-gcc, curl, cpio.
+# Needs aarch64-linux-gnu-gcc, curl, cpio, xz. usage: build.sh <Chlorioid tree>
 set -e
+gpu=${GUEST_GPU:-$(cd "$1" && pwd)/gpu/out/guest}
 cd "$(dirname "$0")"
 alpine=${ALPINE:-v3.23}
 m=https://dl-cdn.alpinelinux.org/alpine
@@ -24,6 +25,9 @@ mkdir -p out/root/proc out/root/sys out/root/dev out/root/tmp out/root/root
 install -m 755 init out/root/init
 install -m 755 install.sh setup.sh session packages.sh add clip repair renderer desktop out/agent out/root/saltioid/
 install -m 644 saltioid.pam saltioid-agent.service out/root/saltioid/
+# The Adreno driver (Chlorioid's gpu/build-guest-mesa.sh), for phones where Linux may have the GPU
+mkdir -p out/root/saltioid/gpu
+for f in libvulkan_freedreno.so vk_check; do xz -9e -T0 -k -c "$gpu/$f" > "out/root/saltioid/gpu/$f.xz"; done
 [ -z "$EXTRA_CA" ] || cp "$EXTRA_CA" out/root/saltioid/ca.crt	# tests behind a proxy
 (cd out/root && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -9) > out/initramfs.img
 ls -l out/initramfs.img

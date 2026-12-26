@@ -3,6 +3,16 @@
 r=$1
 mkdir -p "$r/usr/lib/saltioid" "$r/etc/pam.d"
 install -m 755 /saltioid/agent /saltioid/session /saltioid/repair /saltioid/renderer /saltioid/desktop /saltioid/add /saltioid/clip /saltioid/packages.sh "$r/usr/lib/saltioid/"
+# The driver for a GPU that is Linux' own; nothing uses it unless it is told to
+if [ -e /dev/kgsl-3d0 ]; then
+	mkdir -p "$r/usr/lib/saltioid/gpu"
+	for f in /saltioid/gpu/*.xz; do
+		to="$r/usr/lib/saltioid/gpu/$(basename "$f" .xz)"
+		sum=$(sha256sum < "$f")
+		[ -e "$to" ] && [ "$(cat "$to.of" 2>/dev/null)" = "$sum" ] && continue
+		xz -dc "$f" > "$to.new" && chmod 755 "$to.new" && mv "$to.new" "$to" && echo "$sum" > "$to.of"
+	done
+fi
 if [ -e "$r/usr/lib/systemd/systemd" ] || [ -e "$r/lib/systemd/systemd" ]; then
 	mkdir -p "$r/etc/systemd/system/multi-user.target.wants" "$r/etc/systemd/network"
 	install -m 644 /saltioid/saltioid.pam "$r/etc/pam.d/saltioid"
