@@ -18,6 +18,7 @@ $CC -shared -fPIC -O2 -D_GNU_SOURCE -DSODIOID_VIRGL -DSODIOID_SHARE -Wall -Wno-u
 	$L/libvhost-user.c out/slirp-*.o $V/lib/libvirglrenderer.a $V/lib/libepoxy.a \
 	-landroid -llog -lEGL -lGLESv3 -lnativewindow -laaudio -ldl -lm
 $NDK/llvm-strip "$o/libsaltioid.so"
+$CC -O2 -s -D_GNU_SOURCE -Wall -Wl,-z,max-page-size=16384 -o "$o/libgpucheck.so" $g/gpu_check.c -lnativewindow
 cp "$g/out/mesa/lib/libEGL_sodioid.so" "$o/"
 cp "$g"/out/mesa/lib/libgallium-*.so "$o/"
 $NDK/llvm-strip "$o"/libEGL_sodioid.so "$o"/libgallium-*.so

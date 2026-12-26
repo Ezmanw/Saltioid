@@ -730,6 +730,16 @@ class AppTest {
         assertEquals("every system has its own id", DISTROS.size, DISTROS.map { it.id }.toSet().size)
     }
 
+    @Test fun directGpu() {
+        val said = "ok\tOpen the GPU\nok\tWhich one\tchip 0x44050000\nno\tGPU memory in a Linux program\tPermission denied\nend\tnot all of it works\n"
+        assertEquals(3, gpuSteps(said).size)
+        ui.setContent { SaltioidTheme { GpuCheck { said } } }
+        ui.onNodeWithText("Check direct GPU access").performClick()
+        ui.waitUntil(5000) { ui.onAllNodes(androidx.compose.ui.test.hasText("Not all of it works")).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("Permission denied").assertExists()
+        shot("gpucheck")
+    }
+
     @Test fun opening() {
         ui.setContent { SaltioidTheme { Opening("KDE Plasma", "fedora") } }
         ui.onNodeWithText("Opening KDE Plasma").assertIsDisplayed()

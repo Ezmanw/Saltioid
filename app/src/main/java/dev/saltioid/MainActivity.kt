@@ -784,6 +784,54 @@ fun SpeedTest(running: Boolean = Engine.running && !Engine.android, test: suspen
     )
 }
 
+/** A step of gpu_check: whether it went well, what it was, and more about it. */
+fun gpuSteps(said: String): List<Triple<Boolean, String, String>> =
+    said.lines().map { it.split('\t') }.filter { it.size >= 2 && it[0] in setOf("ok", "no") }.map { Triple(it[0] == "ok", it[1], it.getOrElse(2) { "" }) }
+
+private suspend fun runGpuCheck(c: Context): String = withContext(Dispatchers.IO) {
+    runCatching {
+        val p = ProcessBuilder("${c.applicationInfo.nativeLibraryDir}/libgpucheck.so").redirectErrorStream(true).start()
+        p.outputStream.close()
+        val said = p.inputStream.bufferedReader().readText()
+        val end = p.waitFor()
+        if (end == 0) said else "$said\nno\tThe check\tended with $end"
+    }.getOrElse { "no\tThe check\t${it.message}" }
+}
+
+/** What it takes to give Linux the GPU without anything in between; nothing uses it yet. */
+@Composable
+fun GpuCheck(test: (suspend () -> String)? = null) {
+    val c = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var steps by remember { mutableStateOf<List<Triple<Boolean, String, String>>?>(null) }
+    Action("Check direct GPU access", if (busy) "Checking…" else "Whether Linux could use this device's GPU directly, which would be faster. Changes nothing.", Pics.Bolt) {
+        if (!busy) scope.launch {
+            busy = true
+            val said = test?.invoke() ?: runGpuCheck(c)
+            said.lines().filter { it.isNotBlank() }.forEach { Engine.log("direct GPU: ${it.replace('\t', ' ')}") }
+            steps = gpuSteps(said)
+            busy = false
+        }
+    }
+    val r = steps ?: return
+    AlertDialog(
+        { steps = null }, icon = { Icon(Pics.Bolt, null) }, title = { Text(if (r.isNotEmpty() && r.all { it.first }) "All of it works" else "Not all of it works") },
+        confirmButton = { TextButton({ steps = null }) { Text("Close") } }, dismissButton = { TextButton({ c.copyDetails() }) { Text("Copy details") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+                for ((ok, what, more) in r) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (ok) Icons.Default.Check else Icons.Default.Close, if (ok) "Works" else "Does not work", tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                    Column {
+                        Text(what)
+                        if (more.isNotEmpty()) Text(more, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        },
+    )
+}
+
 @Composable
 private fun SpeedRow(name: String, a: String, b: String) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
     Text(name, Modifier.weight(1f))
@@ -855,6 +903,7 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
             var speed by remember { mutableStateOf(Prefs.speed) }
             Toggle("Show speed", "Small numbers on top of the desktop. If something lags, a screenshot of them says why.", Pics.Bolt, speed) { speed = it; Prefs.speed = it }
             SpeedTest()
+            GpuCheck()
             Action("Copy details", "What Linux and Saltioid said since the last start", Pics.Copy) { c.copyDetails() }
             val version = remember { runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() }
             Line("Saltioid ${version.orEmpty()}", "Runs on Chlorioid", Icons.Default.Info)
