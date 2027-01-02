@@ -2,6 +2,10 @@
 # Starts one installed Wayland desktop: session <id>, a file in wayland-sessions.
 [ "$2" = plain ] || exec "$(dirname "$0")/agent" plain "$0" "$1" plain
 [ -r /etc/profile ] && . /etc/profile
+# Qt's painting with the CPU splits even a scroll bar among threads, and waking and waiting
+# for each other takes far longer in here than the painting: lists scrolled at 80 of 120
+# pictures a second. One thread does it at 120
+export QT_NO_GUI_THREADPOOL="${QT_NO_GUI_THREADPOOL-1}"
 # KDE's costliest extras are off to begin with, once: its settings can turn them on
 light="${XDG_CONFIG_HOME:-$HOME/.config}/saltioid-light"
 case $1 in plasma*) if [ ! -e "$light" ] && command -v kwriteconfig6 >/dev/null; then
