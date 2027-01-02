@@ -65,6 +65,7 @@ N
 		sed -i '/getty/d' "$r/etc/inittab"
 	fi
 fi
+sh /saltioid/plasma "$r"
 # Linux at full volume, not at WirePlumber's 40 %: the phone has a volume of its own
 mkdir -p "$r/etc/wireplumber/wireplumber.conf.d"
 cat > "$r/etc/wireplumber/wireplumber.conf.d/10-saltioid.conf" <<N

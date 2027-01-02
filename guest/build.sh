@@ -23,7 +23,7 @@ out/apk/sbin/apk.static --arch aarch64 --root out/root -X $m/$alpine/main -X $m/
 # --no-scripts leaves busybox without its other names: init makes them
 mkdir -p out/root/proc out/root/sys out/root/dev out/root/tmp out/root/root
 install -m 755 init out/root/init
-install -m 755 install.sh setup.sh session packages.sh add clip repair renderer desktop out/agent out/root/saltioid/
+install -m 755 install.sh setup.sh session packages.sh add clip repair renderer desktop plasma out/agent out/root/saltioid/
 install -m 644 saltioid.pam saltioid-agent.service out/root/saltioid/
 # The Adreno driver (Chlorioid's gpu/build-guest-mesa.sh), for phones where Linux may have the GPU
 mkdir -p out/root/saltioid/gpu

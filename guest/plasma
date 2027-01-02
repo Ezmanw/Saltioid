@@ -1,0 +1,20 @@
+#!/bin/sh
+# plasma <root>: KDE's desktop draws its selection rectangle with the CPU, all of it anew for
+# every frame, so a large one moves at a third of the screen's rate. A copy of the desktop's
+# QML in /usr/local, which comes first, has the GPU draw it. Made anew at each boot, from
+# whatever version is installed; where the line is not found, KDE stays as it is.
+p=plasma/plasmoids/org.kde.desktopcontainment
+from=$1/usr/share/$p to=$1/usr/local/share/$p f=contents/ui/FolderView.qml
+# Somebody else's is none of our business
+[ ! -e "$to" ] || [ -e "$to/.saltioid" ] || exit 0
+rm -rf "$to"
+[ "$(grep -c '^ *Folder\.RubberBand {$' "$from/$f" 2>/dev/null)" = 1 ] || exit 0
+mkdir -p "${to%/*}" && cp -r "$from" "$to" && touch "$to/.saltioid" &&
+sed -i 's/^\( *\)Folder\.RubberBand {$/\1Rectangle {\
+\1    color: Qt.alpha(Kirigami.Theme.highlightColor, 0.2)\
+\1    border.color: Qt.tint(Kirigami.Theme.highlightColor, "#80ffffff")\
+\1    border.width: 1\
+\1    radius: 4\
+\1    function intersects(r) {\
+\1        return x < r.x + r.width \&\& r.x < x + width \&\& y < r.y + r.height \&\& r.y < y + height;\
+\1    }/' "$to/$f" && grep -q 'function intersects' "$to/$f" || rm -rf "$to"
