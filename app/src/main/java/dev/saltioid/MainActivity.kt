@@ -703,6 +703,11 @@ object Prefs {
         get() = p.getBoolean("directGpu", false)
         set(v) = p.edit().putBoolean("directGpu", v).apply()
 
+    /** How many pictures a second this device's own screen really showed, 0: not seen yet. */
+    var shown: Int
+        get() = p.getInt("shown", 0)
+        set(v) = p.edit().putInt("shown", v).apply()
+
     /** Processor cores for Linux, 0: all. */
     var cores: Int
         get() = p.getInt("cores", 0)
@@ -885,7 +890,7 @@ fun SettingsScreen(initial: Boolean = Prefs.tablet, save: (Boolean) -> Unit = { 
             val rates = remember { frameRates(screen) }
             var fps by remember { mutableIntStateOf(rates.indexOf(Prefs.fps).coerceAtLeast(0)) }
             if (rates.size > 2) Amount(
-                "Frames per second", if (fps == 0) "Automatic: $screen here" else "${rates[fps]}", "Automatic is as many as the screen can show; a tablet or monitor says so itself. Fewer keep the phone cooler.", Pics.Monitor,
+                "Frames per second", if (fps == 0) "Automatic: ${allowed(screen, Prefs.shown)} here" else "${rates[fps]}", "Automatic is as many as the screen can show; a tablet or monitor says so itself. Fewer keep the phone cooler.", Pics.Monitor,
                 fps, 0..rates.lastIndex, { fps = it },
             ) {
                 Prefs.fps = rates[fps]

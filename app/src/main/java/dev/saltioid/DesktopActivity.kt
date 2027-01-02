@@ -49,7 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import kotlinx.coroutines.delay
@@ -74,7 +76,6 @@ fun Context.screenMode(): Mode {
     return Mode(b.width(), b.height(), (b.width() / m.xdpi * 25.4f).toInt(), (b.height() / m.ydpi * 25.4f).toInt())
 }
 
-/** How many pictures a second the screen Linux is on can show, as far as it is worth the power. */
 /** Processor time so far, in ticks: of the system that runs, all of whose programs are processes of this app, and of the app itself. */
 data class Load(val at: Long, val system: Long, val app: Long, val busiest: Map<Int, Long>) {
     fun since(b: Load, hz: Long = Os.sysconf(OsConstants._SC_CLK_TCK)): String {
@@ -99,6 +100,7 @@ data class Load(val at: Long, val system: Long, val app: Long, val busiest: Map<
     }
 }
 
+/** How many pictures a second the screen Linux is on can show, as far as it is worth the power. */
 fun Context.linuxHz(): Int {
     MirrorHost.client.value?.let { return atMost(MirrorHost.hz, Prefs.fps) }
     return ownHz()
@@ -108,9 +110,19 @@ fun Context.linuxHz(): Int {
 fun Context.ownHz(): Int {
     val d = Outside.find(this)?.takeIf { Outside.wanted.value ?: Outside.isMonitor(it) }
         ?: getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY) ?: return 60
-    val hz = atMost(d.supportedModes.maxOfOrNull { it.refreshRate }?.roundToInt() ?: 60, Prefs.fps)
+    val most = d.supportedModes.maxOfOrNull { it.refreshRate }?.roundToInt() ?: 60
+    val hz = atMost(if (d.displayId == Display.DEFAULT_DISPLAY) allowed(most, Prefs.shown) else most, Prefs.fps)
     return if (Engine.android) minOf(hz, 120) else hz // that image knows no more
 }
+
+/** [most] is what a screen has modes for. Android's settings, power saving or heat may keep it below that: then it is what was [shown], 0: not seen yet. */
+fun allowed(most: Int, shown: Int) = if (shown in 30..most) shown else most
+
+/**
+ * What the screen has to be taken for, when it was taken for [known] and runs at [now]; [drawn]: new pictures in the last second.
+ * It slows down by itself when nothing moves, and that is no limit: only slower while there is more to show is one.
+ */
+fun paced(known: Int, now: Int, drawn: Long) = if (now > known || (now in 30 until known && drawn > now / 2)) now else known
 
 /** What a screen can do, and what the user wants at most (0: all of it). */
 fun atMost(screen: Int, wanted: Int) = screen.coerceIn(30, if (wanted == 0) 165 else wanted.coerceIn(30, 165))
@@ -247,6 +259,9 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
                 if (Engine.desktopEnded()) finish()
             }
         }
+        if (!Engine.android) lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) { keepPace() }
+        }
         if (Prefs.speed) lifecycleScope.launch {
             Native.speed(true)
             var before: Load? = null
@@ -260,6 +275,30 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
             }
         }
         lifecycleScope.launch { Engine.state.collect { if (it is State.Off || it is State.Stopping || it is State.Failed) finish() } }
+    }
+
+    /** Linux draws as many pictures as the screen shows, no matter what its modes promise: more of them are drawn for nothing, and those left out make movement uneven. */
+    private suspend fun keepPace() {
+        var before = Native.frames()
+        var slower = 0
+        while (true) {
+            delay(1000)
+            val drawn = Native.frames() - before
+            before += drawn
+            if (elsewhere != false) continue
+            val d = display ?: continue
+            val rates = d.supportedModes.map { it.refreshRate }
+            val known = allowed(rates.max().roundToInt(), Prefs.shown)
+            val now = d.mode.refreshRate.roundToInt()
+            // As slow as the user asked for is no limit of the screen
+            val hz = if (now == screenRate(rates, Prefs.fps).roundToInt()) maxOf(known, now) else paced(known, now, drawn)
+            slower = if (hz < known) slower + 1 else 0
+            if (hz == known || slower in 1..2) continue // for a moment only, as after a touch
+            Prefs.shown = hz
+            slower = 0
+            Engine.log("This screen shows $hz pictures a second now")
+            Native.refresh(linuxHz())
+        }
     }
 
     override fun onDestroy() {
@@ -335,6 +374,8 @@ class DesktopActivity : ComponentActivity(), DisplayManager.DisplayListener {
         holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) = Unit
             override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {
+                // Or Android guesses from what Linux draws, and a quiet moment would slow the screen down
+                runCatching { h.surface.setFrameRate(screenRate(display!!.supportedModes.map { it.refreshRate }, Prefs.fps), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
                 Native.setSurface(Native.PHONE, h.surface)
                 val m = resources.displayMetrics
                 Engine.size(Mode(w, hh, (w / m.xdpi * 25.4f).toInt(), (hh / m.ydpi * 25.4f).toInt()))

@@ -21,6 +21,8 @@ android {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("debug")
         }
+        // Beside the real one, with systems of its own: to try things on a phone that is in use
+        debug { applicationIdSuffix = ".test" }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -249,5 +249,14 @@ class AndroidTest {
         assertEquals(165f, screenRate(moto, 144))
         assertEquals(59.94f, screenRate(listOf(59.94f), 60))
         assertEquals(0f, screenRate(emptyList(), 0))
+        // A screen with a 165 Hz mode that Android keeps at 120
+        assertEquals(165, allowed(165, 0))
+        assertEquals(120, allowed(165, 120))
+        assertEquals(60, allowed(60, 120)) // another screen
+        assertEquals(120, paced(165, 120, 160))
+        assertEquals(165, paced(165, 60, 2)) // nothing moves, so it rests
+        assertEquals(165, paced(165, 24, 100)) // no screen shows a desktop that slowly for long
+        assertEquals(165, paced(120, 165, 0))
+        assertEquals(120, paced(120, 120, 119))
     }
 }

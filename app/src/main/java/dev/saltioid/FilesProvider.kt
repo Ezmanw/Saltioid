@@ -29,7 +29,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 
-private const val AUTHORITY = "dev.saltioid.files"
+private val AUTHORITY get() = "${App.app.packageName}.files"
 
 data class GuestFile(val name: String, val folder: Boolean, val size: Long, val modified: Long, val writable: Boolean)
 

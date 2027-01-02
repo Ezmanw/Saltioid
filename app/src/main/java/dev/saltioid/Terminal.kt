@@ -4,8 +4,11 @@ import android.annotation.SuppressLint
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.text.InputType
 import android.util.Base64
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
@@ -94,6 +97,11 @@ class TerminalView(context: android.content.Context, private val user: String, p
         settings.javaScriptEnabled = true
         addJavascriptInterface(Bridge(), "app")
         loadUrl("file:///android_asset/term/index.html")
+    }
+
+    /** As for a password that is shown: a keyboard that holds words back to correct them makes xterm.js type letters twice. */
+    override fun onCreateInputConnection(info: EditorInfo): InputConnection? = super.onCreateInputConnection(info)?.also {
+        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     }
 
     fun close() {

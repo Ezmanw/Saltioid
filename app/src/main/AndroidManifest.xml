@@ -50,7 +50,7 @@
             android:theme="@style/Theme.Saltioid.Desktop" />
         <provider
             android:name=".FilesProvider"
-            android:authorities="dev.saltioid.files"
+            android:authorities="${applicationId}.files"
             android:exported="true"
             android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">
